@@ -14,6 +14,7 @@
 #
 #   bash package.sh [version]               (default version: 1.0.0)
 #   bash package.sh <version> --arch-only   only the Arch package, made from the .tar.gz already in ./dist
+#   PACKAGES="deb" bash package.sh 1.2.3    only some kinds (deb, rpm, tar, arch)
 #
 # Needs the .NET SDK, dpkg-deb and rpmbuild; makepkg with fakeroot for the Arch package.
 #   Arch:   sudo pacman -S --needed dotnet-sdk dpkg rpm-tools fakeroot
@@ -23,6 +24,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 VERSION="${1:-1.0.0}"
 ARCH_ONLY=0; [ "${2:-}" = "--arch-only" ] && ARCH_ONLY=1
+# PACKAGES="deb" (or rpm, tar, arch; several with spaces) makes only those kinds
+KINDS=" ${PACKAGES:-deb rpm tar arch} "
+want() { [[ "$KINDS" == *" $1 "* ]]; }
 HOMEPAGE="https://github.com/MCOperatingSystem/Audio-nodes"
 MAINTAINER="Kinggregv2 <Kinggregv2@users.noreply.github.com>"
 SUMMARY="Route app audio and your microphone into a virtual microphone"
@@ -75,6 +79,7 @@ chmod 755 "$APP/AudioNodes" "$APP/engine/setup.sh" "$ROOT/usr/bin/audionodes" "$
 
 if [ "$ARCH_ONLY" = 0 ]; then
 # ---------------------------------------------------------------- .deb
+if want deb; then
 DEB="$WORK/deb"; mkdir -p "$DEB/DEBIAN"; cp -a "$ROOT/." "$DEB/"
 cat > "$DEB/DEBIAN/control" <<EOF
 Package: audionodes
@@ -96,8 +101,10 @@ Description: $SUMMARY
  and send it into calls as if it were a microphone or a camera. Everything runs locally.
 EOF
 dpkg-deb --root-owner-group --build "$DEB" "dist/audionodes_${VERSION}_${DEBARCH}.deb" >/dev/null
+fi
 
 # ---------------------------------------------------------------- .rpm
+if want rpm; then
 RPM="$WORK/rpm"; mkdir -p "$RPM/SPECS"
 cat > "$RPM/SPECS/audionodes.spec" <<EOF
 Name:           audionodes
@@ -142,15 +149,20 @@ EOF
 # (no BuildArch in the spec: with one, rpmbuild refuses to pack for another processor than its own; --target says it)
 rpmbuild -bb --quiet --target "$RPMARCH-linux" --define "_topdir $RPM" --define "_rpmdir $RPM/out" --define "_rpmformat 4" "$RPM/SPECS/audionodes.spec"
 cp "$RPM/out/$RPMARCH/audionodes-${VERSION}-1.$RPMARCH.rpm" dist/
+fi
 
 # ---------------------------------------------------------------- .tar.gz
+if want tar; then
 TAR="$WORK/tar/AudioNodes"; mkdir -p "$TAR"; cp -a "$APP/." "$TAR/"
 cp README.md ../LICENSE "$TAR/"
 tar -C "$WORK/tar" --owner=0 --group=0 -czf "$TARBALL" AudioNodes
 fi
+fi
 
 # ---------------------------------------------------------------- Arch package
-if ! command -v makepkg >/dev/null 2>&1; then
+if ! want arch; then
+    :
+elif ! command -v makepkg >/dev/null 2>&1; then
     echo "No makepkg here, so no Arch package (it is built on Arch)."
 elif [ "$(id -u)" = 0 ]; then
     echo "makepkg refuses to run as root, so no Arch package."

@@ -166,3 +166,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" linux/dist/AudioNodes-*-macos-*.zip --clobber
+
+  # the MCOS Store's "Build from source" (mcos-build.json): installs the listed deps on each system and runs the
+  # build as a normal user, like the store does on a player's computer
+  build-from-source:
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: pacman, image: 'archlinux:latest', install: 'pacman -Syu --noconfirm --needed base-devel jq', add: 'pacman -S --noconfirm --needed', pkg: 'pacman -U --noconfirm' }
+          - { system: rpm, image: 'fedora:latest', install: 'dnf install -y rpm-build jq', add: 'dnf install -y', pkg: 'dnf install -y' }
+          - { system: deb, image: 'debian:13', install: 'apt-get update -qq && apt-get install -y -qq dpkg-dev jq sudo', add: 'apt-get install -y -qq', pkg: 'apt-get install -y -qq' }
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - name: The store's build tools
+        run: |
+          ${{ matrix.install }}
+      - uses: actions/checkout@v5
+      - name: Deps from mcos-build.json
+        run: ${{ matrix.add }} $(jq -r '.deps["${{ matrix.system }}"][]' mcos-build.json)
+      - name: Build as a normal user
+        run: |
+          useradd -m player
+          cp -r "$GITHUB_WORKSPACE" /home/player/src && mkdir /home/player/out && chown -R player /home/player
+          su player -c 'cd /home/player/src && MCOS_SYSTEM=${{ matrix.system }} MCOS_VERSION=1.0.0.202612142240 MCOS_OUT=/home/player/out "./$(jq -r .build mcos-build.json)"'
+      - name: The package installs
+        run: |
+          ${{ matrix.pkg }} /home/player/out/*.*
+          test -x /opt/audionodes/AudioNodes
