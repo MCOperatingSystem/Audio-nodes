@@ -1,0 +1,168 @@
+# Builds Audio Nodes for Windows, Arch, Debian, Fedora and macOS. Every merge to main publishes a new release by
+# itself: the newest release's version with its last number raised (v1.0.0 -> v1.0.1). For a bigger version, make
+# that release on GitHub's Releases page (like v2.0.0), or run this from the Actions tab with a version: the packages
+# are added to it. The MCOS Store lists the app from these releases (.deb, .rpm and .pkg.tar.zst).
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, like 1.0.2'
+        required: true
+
+permissions:
+  contents: write
+
+# merges to main are released one after another, so two never get the same version
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Pick the version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            version=${INPUT_VERSION#v}
+          elif [[ $GITHUB_REF == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+          elif [[ $GITHUB_EVENT_NAME == push ]]; then
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' |
+                     grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1 || true)
+            if [ -z "$latest" ]; then version=1.0.0; else version=${latest%.*}.$(( ${latest##*.} + 1 )); fi
+          else
+            version=0.0.$(date -u +%Y%m%d%H%M)
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::\"$version\" is not a version like 1.0.2"; exit 1
+          fi
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "publish=${{ github.event_name != 'pull_request' }}" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build .deb, .rpm and .tar.gz
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm
+          bash linux/package.sh "${TAG#v}"
+
+      - name: Build the Arch package (inside Arch, from the .tar.gz)
+        run: |
+          docker run --rm -v "$PWD:/src" archlinux:latest bash -c "
+            pacman -Sy --noconfirm --needed fakeroot binutils debugedit >/dev/null &&
+            useradd -m build && chown -R build /src/linux/dist &&
+            su build -c 'bash /src/linux/package.sh ${TAG#v} --arch-only'"
+          ls linux/dist/*.pkg.tar.zst
+
+      - name: The .deb installs on Debian
+        run: docker run --rm -v "$PWD/linux/dist:/dist:ro" debian:13 sh -c "apt-get update -qq && apt-get install -y --no-install-recommends /dist/*_amd64.deb && test -x /opt/audionodes/AudioNodes"
+
+      - name: The .rpm installs on Fedora
+        run: docker run --rm -v "$PWD/linux/dist:/dist:ro" fedora:latest sh -c "dnf install -y --setopt=install_weak_deps=False /dist/*.x86_64.rpm && test -x /opt/audionodes/AudioNodes"
+
+      - name: The Arch package installs on Arch
+        run: docker run --rm -v "$PWD/linux/dist:/dist:ro" archlinux:latest sh -c "pacman -Syu --noconfirm >/dev/null && pacman -U --noconfirm /dist/*-x86_64.pkg.tar.zst && test -x /opt/audionodes/AudioNodes"
+
+      - name: Give the folder back after the Arch build
+        run: sudo chown -R "$(id -u):$(id -g)" linux/dist && ls -1 linux/dist
+
+      - name: Publish the release
+        if: steps.v.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${TAG#v}"
+          DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" linux/dist/* --clobber
+            exit 0
+          fi
+          gh release create "$TAG" linux/dist/* --target "$GITHUB_SHA" \
+            --title "Audio Nodes $V" \
+            --notes "Pick the line for your computer; the file name downloads it.
+
+          | System | Download | Install |
+          | --- | --- | --- |
+          | **Windows 11** (also Windows 10, 8, 7, 32-bit and Windows on ARM) | [\`AudioNodes-$V-windows.zip\`]($DL/AudioNodes-$V-windows.zip) | unpack, run \`AudioNodes.exe\` (App audio needs Windows 10 2004 or newer) |
+          | **Debian 13, Ubuntu 24.04** or newer, Linux Mint | [\`audionodes_${V}_amd64.deb\`]($DL/audionodes_${V}_amd64.deb) | \`sudo apt install ./audionodes_${V}_amd64.deb\` |
+          | **Fedora** | [\`audionodes-$V-1.x86_64.rpm\`]($DL/audionodes-$V-1.x86_64.rpm) | \`sudo dnf install ./audionodes-$V-1.x86_64.rpm\` |
+          | **Arch**, CachyOS | [\`audionodes-$V-1-x86_64.pkg.tar.zst\`]($DL/audionodes-$V-1-x86_64.pkg.tar.zst) | \`sudo pacman -U audionodes-$V-1-x86_64.pkg.tar.zst\` |
+          | macOS 14 or newer, Apple Silicon (M1 …) | [\`AudioNodes-$V-macos-arm64.zip\`]($DL/AudioNodes-$V-macos-arm64.zip) | unzip, move \`Audio Nodes\` to Applications; the first time: System Settings → Privacy & Security → Open Anyway |
+          | macOS 14 or newer, Intel | [\`AudioNodes-$V-macos-x64.zip\`]($DL/AudioNodes-$V-macos-x64.zip) | the same |
+          | Other Linux | [\`AudioNodes-$V-linux-x64.tar.gz\`]($DL/AudioNodes-$V-linux-x64.tar.gz) | unpack, run \`AudioNodes/AudioNodes\` |
+          | Raspberry Pi and other ARM computers, 64-bit system (\`uname -m\`: aarch64) | the \`arm64\` / \`aarch64\` files below | as above, for your distribution |
+          | Raspberry Pi, 32-bit system (\`uname -m\`: armv7l) | the \`armhf\` / \`armv7\` / \`linux-arm\` files below | as above |
+
+          More: [Windows](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md), [Linux and macOS](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/linux/README.md)"
+
+  windows:
+    needs: linux
+    if: needs.linux.outputs.publish == 'true'
+    runs-on: windows-latest
+    env:
+      TAG: ${{ needs.linux.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build AudioNodes.exe
+        shell: cmd
+        run: build.cmd
+
+      - name: Zip it and add it to the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path AudioNodes.exe)) { throw "AudioNodes.exe was not built" }
+          $v = $env:TAG -replace '^v', ''
+          New-Item -ItemType Directory zip\AudioNodes\engine | Out-Null
+          Copy-Item AudioNodes.exe, README.md, LICENSE zip\AudioNodes\
+          Copy-Item engine\server.py, engine\languages.tsv, engine\setup.ps1 zip\AudioNodes\engine\
+          New-Item -ItemType Directory zip\AudioNodes\modules | Out-Null
+          Copy-Item modules\*.atm zip\AudioNodes\modules\
+          Compress-Archive -Path zip\AudioNodes -DestinationPath "AudioNodes-$v-windows.zip"
+          gh release upload $env:TAG "AudioNodes-$v-windows.zip" --clobber
+
+  macos:
+    needs: linux
+    if: needs.linux.outputs.publish == 'true'
+    env:
+      TAG: ${{ needs.linux.outputs.tag }}
+    # both downloads (Apple Silicon and Intel) are built and signed here; GitHub's Apple Silicon machines are often
+    # unavailable for a long time, its Intel ones aren't
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build the Apple Silicon and Intel apps (ad-hoc signed)
+        run: bash linux/package-mac.sh "${TAG#v}"
+
+      - name: Add them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" linux/dist/AudioNodes-*-macos-*.zip --clobber
