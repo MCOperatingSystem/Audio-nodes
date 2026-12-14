@@ -1,0 +1,8 @@
+{
+  "deps": {
+    "pacman": ["dotnet-sdk", "curl"],
+    "rpm": ["dotnet-sdk-10.0", "curl"],
+    "deb": ["curl", "ca-certificates", "libicu-dev"]
+  },
+  "build": "linux/mcos-build.sh"
+}
