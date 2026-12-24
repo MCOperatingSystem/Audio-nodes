@@ -3,8 +3,9 @@
 //   "Recording" on → off saves everything in between; "Save replay" saves the last N seconds.
 // The picture is encoded all the time (while recording or while the replay length is above 0) by ffmpeg into
 // 2-second pieces in a temporary folder; saving joins the pieces it needs (no second encode) and adds the
-// sound, which is kept in memory for the replay and written to a file while recording.
-// Sound only (nothing on A): saved as .wav, without ffmpeg.
+// sound, which is kept in memory for the replay. While recording, the sound goes straight into a .wav in the folder
+// that stays playable if the power goes (WavWriter); it is deleted once the .mp4 with the picture is finished.
+// Sound only (nothing on A): that .wav is the recording, without ffmpeg.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -24,7 +25,7 @@ namespace AppToMic
         // ---- sound: the last replayLen seconds, and the recording's own file
         readonly object audioLock = new object();
         float[] ring = new float[0]; long total; long lastBlockMs;   // total: sound frames ever received
-        RecWav recWav; long recWavStartMs;
+        WavWriter recWav; long recWavStartMs;
 
         // ---- picture
         volatile VideoFrame latest; long latestMs;
@@ -62,14 +63,12 @@ namespace AppToMic
 
         string Folder()
         {
-            string f = folder.Key.Trim();
-            if (f.Length == 0) f = DefaultFolder();
-            if (f.StartsWith("~")) f = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + f.Substring(1);
+            string f = SaveNode.FolderFor(folder.Key, DefaultFolder());
             Directory.CreateDirectory(f);
             return f;
         }
 
-        string NewName(string what, string ext) { return Path.Combine(Folder(), what + " " + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + ext); }
+        string NewName(string what, string ext) { return WavWriter.FreeName(Folder(), what + " " + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"), ext); }
 
         public override void OnFrame(VideoFrame f, string meta) { latest = f; latestMs = Fx.Ms(); }
 
@@ -88,7 +87,7 @@ namespace AppToMic
                 long pos = total * 2 % ring.Length;
                 for (int i = 0; i < n; i++) ring[(pos + i) % ring.Length] = b[i];
                 total += n / 2; lastBlockMs = Fx.Ms();
-                if (recWav != null) recWav.Write(b, n);
+                if (recWav != null) { recWav.Write(b); if (recWav.Error != null) Error = "Recording: " + recWav.Error; }
             }
 
             bool rec = recording.On && Enabled;
@@ -139,13 +138,13 @@ namespace AppToMic
             recStartMs = Fx.Ms();
             try
             {
-                string tmp = Path.Combine(Path.GetTempPath(), "audionodes-rec-" + Guid.NewGuid().ToString("N") + ".wav");
-                var w = new RecWav(tmp);
-                // a few seconds from before the start, so the sound can be lined up with the first picture piece
-                var pre = AudioBetween(recStartMs - (SegSec + 1) * 1000, recStartMs);
+                var w = new WavWriter(NewName("Recording", ".wav"));
+                // with a picture already being encoded: a few seconds from before the start, so the sound can be
+                // lined up with the first picture piece
+                var pre = videoRunning ? AudioBetween(recStartMs - (SegSec + 1) * 1000, recStartMs) : null;
                 lock (audioLock)
                 {
-                    if (pre != null) w.Write(pre, pre.Length);
+                    if (pre != null) w.Write(pre);
                     recWav = w; recWavStartMs = recStartMs - (pre == null ? 0 : pre.Length / 2 * 1000L / SR);
                 }
                 Error = null;
@@ -153,36 +152,30 @@ namespace AppToMic
             catch (Exception e) { Error = "Recording: " + e.Message; }
         }
 
-        void StopRecording()
+        WavWriter StopRecording()
         {
-            RecWav w; long wavStart, from = recStartMs, to = Fx.Ms();
+            WavWriter w; long wavStart, from = recStartMs, to = Fx.Ms();
             lock (audioLock) { w = recWav; recWav = null; wavStart = recWavStartMs; }
-            if (w == null) return;
+            if (w == null) return null;
             bool video = segDir != null && videoRunning;
             Interlocked.Increment(ref busy);
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
                 {
-                    w.Close();
-                    if (!video)
-                    {
-                        string dest = NewName("Recording", ".wav");
-                        // the sound file starts a little before the recording did: cut that off
-                        RecWav.CopyFrom(w.Path, dest, (int)((from - wavStart) * SR / 1000));
-                        Saved(dest);
-                    }
-                    else
-                    {
-                        Thread.Sleep((SegSec + 1) * 1000);   // let the last piece finish
-                        string dest = NewName("Recording", ".mp4");
-                        Join(from, to, w.Path, wavStart, dest);
-                        Saved(dest);
-                    }
+                    w.Close(-1);
+                    if (w.Error != null) throw new Exception(w.Error);
+                    if (!video) { Saved(w.Path); return; }
+                    Thread.Sleep((SegSec + 1) * 1000);   // let the last piece finish
+                    string dest = NewName("Recording", ".mp4");
+                    Join(from, to, w.Path, wavStart, dest);
+                    Saved(dest);
+                    try { File.Delete(w.Path); } catch { }   // only now: until the .mp4 is there, this is the only copy of the sound
                 }
-                catch (Exception e) { Error = "Recording: " + e.Message; }
-                finally { try { File.Delete(w.Path); } catch { } Interlocked.Decrement(ref busy); }
+                catch (Exception e) { Error = "Recording: " + e.Message + " (the sound is in " + Path.GetFileName(w.Path) + ")"; }
+                finally { Interlocked.Decrement(ref busy); }
             });
+            return w;
         }
 
         // ---------------------------------------------------------------- replay
@@ -202,7 +195,7 @@ namespace AppToMic
                         var a = AudioBetween(from, to);
                         if (a == null) throw new Exception("no sound kept yet");
                         string dest = NewName("Replay", ".wav");
-                        var w = new RecWav(dest); w.Write(a, a.Length); w.Close();
+                        WriteWav(dest, a);
                         Saved(dest);
                         return;
                     }
@@ -213,7 +206,7 @@ namespace AppToMic
                     if (snd != null)
                     {
                         tmp = Path.Combine(Path.GetTempPath(), "audionodes-replay-" + Guid.NewGuid().ToString("N") + ".wav");
-                        var w = new RecWav(tmp); w.Write(snd, snd.Length); w.Close();
+                        WriteWav(tmp, snd);
                     }
                     string dest2 = NewName("Replay", ".mp4");
                     Mux(segs, tmp, 0, dest2);
@@ -222,6 +215,12 @@ namespace AppToMic
                 catch (Exception e) { Error = "Replay: " + e.Message; }
                 finally { if (tmp != null) try { File.Delete(tmp); } catch { } Interlocked.Decrement(ref busy); }
             });
+        }
+
+        static void WriteWav(string path, float[] sound)
+        {
+            var w = new WavWriter(path); w.Write(sound); w.Close(-1);
+            if (w.Error != null) throw new Exception(w.Error);
         }
 
         void Saved(string path) { lastSaved = Path.GetFileName(path); Error = null; }
@@ -391,59 +390,8 @@ namespace AppToMic
 
         public override void Stop()
         {
-            if (wasRec) { wasRec = false; StopRecording(); }
+            if (wasRec) { wasRec = false; var w = StopRecording(); if (w != null) w.Close(); }   // waits, so quitting keeps the last second too
             if (videoRunning) { videoRunning = false; ThreadPool.QueueUserWorkItem(_ => StopVideo()); }
-        }
-    }
-
-    // 16-bit stereo 48 kHz WAV, written as it goes; the sizes in the header are filled in at Close
-    class RecWav
-    {
-        public readonly string Path;
-        readonly FileStream fs; long frames; byte[] buf = new byte[0];
-
-        public RecWav(string path)
-        {
-            Path = path;
-            fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
-            fs.Write(new byte[44], 0, 44);
-        }
-
-        public void Write(float[] stereo, int count)
-        {
-            if (buf.Length < count * 2) buf = new byte[count * 2];
-            for (int i = 0; i < count; i++)
-            {
-                float v = stereo[i]; int s = (int)Math.Round((v > 1 ? 1 : v < -1 ? -1 : v) * 32767);
-                buf[i * 2] = (byte)s; buf[i * 2 + 1] = (byte)(s >> 8);
-            }
-            fs.Write(buf, 0, count * 2);
-            frames += count / 2;
-        }
-
-        public void Close()
-        {
-            long data = frames * 4;
-            fs.Position = 0;
-            var h = new BinaryWriter(fs, Encoding.ASCII);
-            h.Write(Encoding.ASCII.GetBytes("RIFF")); h.Write((int)(36 + data)); h.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-            h.Write(16); h.Write((short)1); h.Write((short)2); h.Write(Audio.RATE); h.Write(Audio.RATE * 4); h.Write((short)4); h.Write((short)16);
-            h.Write(Encoding.ASCII.GetBytes("data")); h.Write((int)data);
-            h.Flush(); fs.Dispose();
-        }
-
-        // copies a WAV this class wrote, leaving out its first skipFrames frames
-        public static void CopyFrom(string src, string dest, int skipFrames)
-        {
-            using (var i = File.OpenRead(src))
-            {
-                long dataLen = Math.Max(0, i.Length - 44 - (long)Math.Max(0, skipFrames) * 4);
-                var w = new RecWav(dest);
-                i.Position = 44 + (i.Length - 44 - dataLen);
-                var b = new byte[1 << 16]; int n;
-                while ((n = i.Read(b, 0, b.Length)) > 0) { w.fs.Write(b, 0, n); w.frames += n / 4; }
-                w.Close();
-            }
         }
     }
 }

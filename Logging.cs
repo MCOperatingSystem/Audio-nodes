@@ -1,6 +1,6 @@
 // Metadata and logging nodes.
 //   Metadata: replaces the internal metadata (where the signal came from) on audio or text.
-//   Save:     records audio to WAV (metadata embedded) or appends text to a daily log with timestamp + metadata.
+//   Save:     records audio to WAV (metadata embedded; stays playable after a power cut) or appends text to a daily log with timestamp + metadata.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -208,7 +208,7 @@ namespace AppToMic
     {
         public override bool BypassWhenOff { get { return false; } }
         public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Audio Nodes logs");
-        readonly Param kind, on;
+        readonly Param kind, on, folder;
         WavWriter wav;
         string lastMeta;
 
@@ -221,8 +221,26 @@ namespace AppToMic
             on.OnChanged = Restart;
             Button("Open folder", () =>
             {
-                try { Directory.CreateDirectory(Folder); System.Diagnostics.Process.Start("explorer.exe", "\"" + Folder + "\""); } catch { }
+                try { string f = MakeFolder(); System.Diagnostics.Process.Start("explorer.exe", "\"" + f + "\""); } catch (Exception e) { Error = "Can't open the folder: " + e.Message; }
             });
+            folder = Text("Folder", "(folder name: click to set)");   // last: wires into settings are saved by position
+            folder.OnChanged = Restart;
+        }
+
+        // The folder typed into a node: a name is a folder inside `inside`, a full path or ~/… is used as it is.
+        public static string FolderFor(string typed, string inside)
+        {
+            string f = (typed ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (f.Length == 0) return inside;
+            if (f == "~" || f.StartsWith("~/") || f.StartsWith("~\\")) f = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + f.Substring(1);
+            return Path.Combine(inside, f);
+        }
+
+        string MakeFolder()
+        {
+            string f = FolderFor(folder.Key, Folder);
+            Directory.CreateDirectory(f);
+            return f;
         }
 
         public override void Loaded() { SetKinds(KindParam.Of(kind)); }
@@ -236,10 +254,8 @@ namespace AppToMic
             if (InKind == PortKind.Text) { Info = "Saving text to " + TextFile(); return; }
             try
             {
-                Directory.CreateDirectory(Folder);
-                string name = DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + " audio.wav";
-                wav = new WavWriter(Path.Combine(Folder, name));
-                Info = "Recording " + name;
+                wav = new WavWriter(WavWriter.FreeName(MakeFolder(), DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + " audio", ".wav"));
+                Info = "Recording " + Path.GetFileName(wav.Path);
             }
             catch (Exception e) { Error = "Can't save: " + e.Message; }
         }
@@ -255,20 +271,21 @@ namespace AppToMic
             Array.Clear(output, 0, output.Length);
             var w = wav;
             if (w == null || InKind != PortKind.Audio) return;
+            if (w.Error != null) { Error = "Can't save: " + w.Error; return; }
             if (!Enabled) { Info = "Paused (on input off)"; return; }
             if (InMeta != lastMeta) { lastMeta = InMeta; w.Note(InMeta); }
             w.Write(input);
             Info = "Recording " + TimeSpan.FromSeconds(w.Frames / (double)SR).ToString(@"hh\:mm\:ss") + (InMeta.Length > 0 ? " · " + InMeta : "");
         }
 
-        static string TextFile() { return Path.Combine(Folder, DateTime.Now.ToString("yyyy-MM-dd") + " text log.txt"); }
+        string TextFile() { return Path.Combine(FolderFor(folder.Key, Folder), DateTime.Now.ToString("yyyy-MM-dd") + " text log.txt"); }
 
         public override void OnText(string text, string meta, string lang)
         {
             if (!on.On || !Enabled) return;
             try
             {
-                Directory.CreateDirectory(Folder);
+                MakeFolder();
                 string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\t" + (meta.Length > 0 ? meta : "(no metadata)") + "\t" + text.Replace("\r", " ").Replace("\n", " ");
                 lock (typeof(SaveNode)) File.AppendAllText(TextFile(), line + Environment.NewLine, Encoding.UTF8);
                 Info = "Saved: " + text;
@@ -277,10 +294,17 @@ namespace AppToMic
         }
     }
 
-    // 48 kHz 16-bit stereo WAV written on a background thread. Metadata changes are kept with their time
-    // and written into the file's INFO chunk (comment field) when it is closed.
+    // 48 kHz 16-bit stereo WAV that survives a crash or a power cut: once a second the sound so far is forced onto the
+    // disk, and after it the sizes in the header, so the file on the disk is always a complete WAV up to about the last
+    // second. Everything slow happens on a background thread. Past 4 GB (about 6 hours) the header turns into
+    // RF64, the WAV for big files; the room for its 64-bit sizes is kept free (JUNK) from the start.
+    // Metadata changes are kept with their time and written into the file's INFO chunk (comment field) when it is closed.
     class WavWriter
     {
+        const int HeaderSize = 80, SyncMs = 1000;
+        public static long BigFrom = uint.MaxValue - (1 << 20);   // file size from which RF64 is used (tests lower it)
+        public readonly string Path;
+        public volatile string Error;   // set when writing failed (disk full, drive gone): nothing more is written
         readonly FileStream fs;
         readonly object l = new object();
         readonly Queue<short[]> q = new Queue<short[]>();
@@ -288,15 +312,23 @@ namespace AppToMic
         readonly DateTime started = DateTime.Now;
         readonly List<string> notes = new List<string>();
         bool closing;
-        long dataBytes;
+        long dataBytes, syncedBytes;
         public long Frames;
 
         public WavWriter(string path)
         {
+            Path = path;
             fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-            WriteHeader(0);
             thread = new Thread(Run) { IsBackground = true, Name = "wav" };
             thread.Start();
+        }
+
+        // "<folder>/<name><ext>", with a number added when that file is already there
+        public static string FreeName(string folder, string name, string ext)
+        {
+            string p = System.IO.Path.Combine(folder, name + ext);
+            for (int i = 2; File.Exists(p); i++) p = System.IO.Path.Combine(folder, name + " (" + i + ")" + ext);
+            return p;
         }
 
         public void Note(string meta)
@@ -307,6 +339,7 @@ namespace AppToMic
 
         public void Write(float[] block)
         {
+            if (Error != null) return;
             var s = new short[block.Length];
             for (int i = 0; i < block.Length; i++) s[i] = (short)Math.Max(-32768, Math.Min(32767, block[i] * 32767f));
             Frames += block.Length / 2;
@@ -315,68 +348,99 @@ namespace AppToMic
 
         void Run()
         {
-            var bytes = new byte[Engine.BLOCK * 4];
-            while (true)
-            {
-                short[] s;
-                lock (l)
-                {
-                    while (q.Count == 0 && !closing) Monitor.Wait(l);
-                    if (q.Count == 0) break;
-                    s = q.Dequeue();
-                }
-                if (bytes.Length < s.Length * 2) bytes = new byte[s.Length * 2];
-                Buffer.BlockCopy(s, 0, bytes, 0, s.Length * 2);
-                fs.Write(bytes, 0, s.Length * 2);
-                dataBytes += s.Length * 2;
-            }
-        }
-
-        public void Close()
-        {
-            lock (l) { closing = true; Monitor.Pulse(l); }
-            thread.Join(3000);
             try
             {
-                string comment;
-                lock (l) comment = "Recorded by Audio Nodes. Metadata: " + string.Join("; ", notes);
-                var info = new MemoryStream();
-                Action<string, string> sub = (id, val) =>
+                WriteHeader(0);
+                fs.Flush(true);
+                var bytes = new byte[Engine.BLOCK * 4];
+                var since = Stopwatch.StartNew();
+                while (true)
                 {
-                    var b = Encoding.UTF8.GetBytes(val + "\0");
-                    info.Write(Encoding.ASCII.GetBytes(id), 0, 4);
-                    info.Write(BitConverter.GetBytes(b.Length), 0, 4);
-                    info.Write(b, 0, b.Length);
-                    if ((b.Length & 1) == 1) info.WriteByte(0);
-                };
-                sub("ICRD", started.ToString("yyyy-MM-dd HH:mm:ss"));
-                sub("ICMT", comment);
-                sub("ISFT", "Audio Nodes");
-                var body = info.ToArray();
-                fs.Seek(0, SeekOrigin.End);
-                if ((dataBytes & 1) == 1) fs.WriteByte(0);
-                fs.Write(Encoding.ASCII.GetBytes("LIST"), 0, 4);
-                fs.Write(BitConverter.GetBytes(body.Length + 4), 0, 4);
-                fs.Write(Encoding.ASCII.GetBytes("INFO"), 0, 4);
-                fs.Write(body, 0, body.Length);
-                long total = fs.Length;
-                fs.Seek(0, SeekOrigin.Begin);
-                WriteHeader(dataBytes, total);
+                    short[] s = null; bool last = false;
+                    lock (l)
+                    {
+                        if (q.Count == 0 && !closing) Monitor.Wait(l, SyncMs);   // wakes up by itself: the end before a pause gets to the disk too
+                        if (q.Count > 0) s = q.Dequeue();
+                        else last = closing;
+                    }
+                    if (last) break;
+                    if (s != null)
+                    {
+                        if (bytes.Length < s.Length * 2) bytes = new byte[s.Length * 2];
+                        Buffer.BlockCopy(s, 0, bytes, 0, s.Length * 2);
+                        fs.Write(bytes, 0, s.Length * 2);
+                        dataBytes += s.Length * 2;
+                    }
+                    if (since.ElapsedMilliseconds >= SyncMs) { Sync(); since.Restart(); }
+                }
+                Sync();
+                WriteInfo();
             }
-            finally { fs.Dispose(); }
+            catch (Exception e) { Error = e.Message; lock (l) q.Clear(); }
+            finally { try { fs.Dispose(); } catch { } }
         }
 
-        void WriteHeader(long data, long total = 0)
+        // sound first, then the header that counts it: whichever moment the power goes, the header never promises too much
+        void Sync()
         {
+            if (dataBytes == syncedBytes) return;
+            fs.Flush(true);
+            WriteHeader(HeaderSize + dataBytes);
+            fs.Flush(true);
+            syncedBytes = dataBytes;
+        }
+
+        // Finishes the file. Waits for it up to waitMs (-1: as long as it takes); the background thread goes on after that.
+        public void Close(int waitMs = 3000)
+        {
+            lock (l) { closing = true; Monitor.Pulse(l); }
+            thread.Join(waitMs);
+        }
+
+        void WriteInfo()
+        {
+            string comment = "Recorded by Audio Nodes.";
+            lock (l) if (notes.Count > 0) comment += " Metadata: " + string.Join("; ", notes);
+            var info = new MemoryStream();
+            Action<string, string> sub = (id, val) =>
+            {
+                var b = Encoding.UTF8.GetBytes(val + "\0");
+                info.Write(Encoding.ASCII.GetBytes(id), 0, 4);
+                info.Write(BitConverter.GetBytes(b.Length), 0, 4);
+                info.Write(b, 0, b.Length);
+                if ((b.Length & 1) == 1) info.WriteByte(0);
+            };
+            sub("ICRD", started.ToString("yyyy-MM-dd HH:mm:ss"));
+            sub("ICMT", comment);
+            sub("ISFT", "Audio Nodes");
+            var body = info.ToArray();
+            fs.Write(Encoding.ASCII.GetBytes("LIST"), 0, 4);
+            fs.Write(BitConverter.GetBytes(body.Length + 4), 0, 4);
+            fs.Write(Encoding.ASCII.GetBytes("INFO"), 0, 4);
+            fs.Write(body, 0, body.Length);
+            fs.Flush(true);
+            WriteHeader(HeaderSize + dataBytes + 12 + body.Length);
+            fs.Flush(true);
+        }
+
+        // writes the header for a file of `total` bytes, then goes back to the end
+        void WriteHeader(long total)
+        {
+            bool big = total >= BigFrom;
             var h = new MemoryStream();
             var w = new BinaryWriter(h);
-            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write((int)(total > 0 ? total - 8 : 36 + data));
+            w.Write(Encoding.ASCII.GetBytes(big ? "RF64" : "RIFF")); w.Write(big ? uint.MaxValue : (uint)Math.Max(HeaderSize - 8, total - 8));
             w.Write(Encoding.ASCII.GetBytes("WAVE"));
+            w.Write(Encoding.ASCII.GetBytes(big ? "ds64" : "JUNK")); w.Write(28);
+            if (big) { w.Write(total - 8); w.Write(dataBytes); w.Write(dataBytes / 4); w.Write(0); }
+            else w.Write(new byte[28]);
             w.Write(Encoding.ASCII.GetBytes("fmt ")); w.Write(16); w.Write((short)1); w.Write((short)2);
             w.Write(Audio.RATE); w.Write(Audio.RATE * 4); w.Write((short)4); w.Write((short)16);
-            w.Write(Encoding.ASCII.GetBytes("data")); w.Write((int)data);
+            w.Write(Encoding.ASCII.GetBytes("data")); w.Write(big ? uint.MaxValue : (uint)dataBytes);
             w.Flush();
-            fs.Write(h.ToArray(), 0, 44);
+            fs.Seek(0, SeekOrigin.Begin);
+            fs.Write(h.ToArray(), 0, HeaderSize);
+            fs.Seek(0, SeekOrigin.End);
         }
     }
 }

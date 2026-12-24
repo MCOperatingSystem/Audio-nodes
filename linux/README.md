@@ -113,6 +113,17 @@ Things worth carrying over (the model files are the same on both systems):
 A layout from Windows opens as it is. Its Output node goes to the virtual microphone; apps and devices picked by
 name have to be picked again.
 
+## Recordings
+
+- **Save** records to WAV in `Documents/Audio Nodes logs`. Type a name under **Folder** on the node and that node saves
+  into its own folder in there; a full path (`/mnt/music/takes`, `~/Music/takes`) works too.
+- Sound recordings (Save, and the Recorder without a picture) stay playable if the computer loses power or the program
+  is killed: the file on the disk is complete up to about the last second, with nothing to repair.
+- The Recorder saves video as `.mp4` when you stop. If the power goes during a recording, the picture is lost, but its
+  sound is there as a `.wav` in the same folder.
+- A sound recording that passes 4 GB (about 6 hours) becomes an RF64 file, the WAV for big files. It is still a `.wav`;
+  some simple players can't open those.
+
 ## Where things are
 
 | | |
