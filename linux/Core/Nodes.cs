@@ -562,159 +562,26 @@ namespace AppToMic
         }
     }
 
-    // Keyboard / mouse click removal. A click makes many frequency bands jump up for a few ms and fall straight back;
-    // the voice stays up on at least one side. Each band is compared with its quietest level 5–21 ms before and after
-    // (counting neighbouring bands, so a voice gliding in pitch still counts as there); when many bands at once are
-    // far above both sides, the excess is removed. Tested on speech with fast typing: about 22 dB less typing in the
-    // pauses, the voice left practically untouched.
+    // Keyboard / mouse click removal. The work is in KeyFilter.cs: a small network that tells keypresses from a voice.
     class DeclickNode : Node
     {
         readonly Param strength, sens, maxRed;
-        Declicker dc = new Declicker();
+        KeyFilter filter = new KeyFilter();
         public DeclickNode()
         {
             strength = F("Strength", 0, 100, 100, "%");
             sens = F("Sensitivity", 0, 100, 50, "%");
-            maxRed = F("Max reduction", 0, 60, 30, "dB");
+            maxRed = F("Max reduction", 0, 60, 50, "dB");
         }
-        public override void Reset() { dc = new Declicker(); }
+        public override void Reset() { filter = new KeyFilter(); }
         public override void Process(float[] input, float[] output)
         {
-            dc.Strength = strength.Value / 100.0;
-            dc.Beta = Math.Pow(10, (18 - 0.12 * sens.Value) / 20);   // a band must be 18 dB (sens 0) .. 6 dB (sens 100) above its surroundings
-            dc.Floor = Db(-maxRed.Value);
-            for (int i = 0; i < B; i++) dc.Process(input, output, 2 * i);
-            Info = "Clicks removed: " + dc.Removed;
-        }
-    }
-
-    class Declicker
-    {
-        // 256-point frames, 50% overlap (sqrt-Hann in and out). Each frame is compared with the level ~30 ms
-        // before and ~30 ms after it. Speech is still (or already) loud on one side; a click is gone on both.
-        const int N = 256, H = 128, BINS = N / 2 + 1, K = 12, M = 2 * K + 1;
-        static readonly double[] win = MakeWindow();
-        public double Strength = 0.9, Beta = 4, Floor = 0.03;
-        readonly double[] sortBuf = new double[M];
-        public List<int> HitLog;   // testing: the frame number of each click found
-        public int Removed;
-        readonly double[][] inBuf = { new double[N], new double[N] }, outAcc = { new double[N], new double[N] }, outFifo = { new double[H], new double[H] };
-        readonly double[][][] sRe = new double[2][][], sIm = new double[2][][];   // [channel][frame slot][bin]
-        readonly double[][] mag = new double[M][];
-        readonly double[] refm = new double[BINS], gain = new double[BINS];
-        int pos, frames; bool inClick;
-
-        static double[] MakeWindow()
-        {
-            var w = new double[N];
-            for (int i = 0; i < N; i++) w[i] = Math.Sqrt(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / N));
-            return w;
-        }
-
-        public Declicker()
-        {
-            for (int c = 0; c < 2; c++)
-            {
-                sRe[c] = new double[M][]; sIm[c] = new double[M][];
-                for (int m = 0; m < M; m++) { sRe[c][m] = new double[N]; sIm[c][m] = new double[N]; }
-            }
-            for (int m = 0; m < M; m++) mag[m] = new double[BINS];
-        }
-
-        public void Process(float[] input, float[] output, int at)
-        {
-            output[at] = (float)outFifo[0][pos]; output[at + 1] = (float)outFifo[1][pos];
-            inBuf[0][N - H + pos] = input[at]; inBuf[1][N - H + pos] = input[at + 1];
-            if (++pos == H)
-            {
-                pos = 0;
-                Frame();
-                Array.Copy(inBuf[0], H, inBuf[0], 0, N - H);
-                Array.Copy(inBuf[1], H, inBuf[1], 0, N - H);
-            }
-        }
-
-        // a band's level counting its neighbours (±2 bands, about ±375 Hz), so a voice gliding in pitch still counts as there
-        static double Near(double[] f, int k)
-        {
-            double m = 0;
-            for (int j = Math.Max(0, k - 2); j <= Math.Min(BINS - 1, k + 2); j++) if (f[j] > m) m = f[j];
-            return m;
-        }
-
-        double Level(int k, int from)   // median of bin k over 3 frames starting at slot offset 'from' (oldest = 0)
-        {
-            int oldest = frames % M;
-            double a = mag[(oldest + from) % M][k], b = mag[(oldest + from + 1) % M][k], c = mag[(oldest + from + 2) % M][k];
-            return Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
-        }
-        void Frame()
-        {
-            int slot = frames % M;
-            for (int c = 0; c < 2; c++)
-            {
-                double[] re = sRe[c][slot], im = sIm[c][slot], x = inBuf[c];
-                for (int i = 0; i < N; i++) { re[i] = x[i] * win[i]; im[i] = 0; }
-                Fft.Run(re, im, false);
-            }
-            double[] mg = mag[slot];
-            for (int k = 0; k < BINS; k++)
-            {
-                double l = sRe[0][slot][k] * sRe[0][slot][k] + sIm[0][slot][k] * sIm[0][slot][k];
-                double r = sRe[1][slot][k] * sRe[1][slot][k] + sIm[1][slot][k] * sIm[1][slot][k];
-                mg[k] = Math.Sqrt((l + r) * 0.5);
-            }
-            frames++;
-
-            // after the increment, slot 'frames % M' is the oldest; the center is K frames newer
-            int center = (frames + K) % M;
-            for (int k = 0; k < BINS; k++) gain[k] = 1;
-
-            if (frames >= M)
-            {
-                double[] cm = mag[center];
-                int oldest = frames % M;
-                int lo = 1000 * N / Audio.RATE, hi = 12000 * N / Audio.RATE, cut = 0;
-                // Each frequency band on its own: its quietest level 5–21 ms before, and 5–21 ms after. A click makes
-                // a band jump up for a few ms and fall back, so it's quiet on BOTH sides; speech stays up on at least
-                // one side (a vowel is held, a "t" runs into its vowel). Only the part above the margin (Beta) is
-                // removed: a click 20 dB up loses most of it, a slightly bursty consonant only a little.
-                for (int k = 0; k < BINS; k++)
-                {
-                    double before = double.MaxValue, after = double.MaxValue;
-                    for (int d = 2; d <= 8; d++)
-                    {
-                        before = Math.Min(before, Near(mag[(oldest + K - d) % M], k));
-                        after = Math.Min(after, Near(mag[(oldest + K + d) % M], k));
-                    }
-                    double level = Math.Max(Math.Max(before, after), 1e-6);
-                    double allowed = Beta * level;
-                    if (cm[k] <= allowed) continue;
-                    double g = 1 - Strength * (1 - allowed / cm[k]);
-                    gain[k] = g < Floor ? Floor : g;
-                    if (k >= lo && k <= hi && gain[k] < 0.5) cut++;
-                }
-                bool click = cut > (hi - lo + 1) / 6;   // a sixth of the 1–12 kHz bands cut by over 6 dB: a click
-                // clicks hit many bands at once; a few bands on their own are the voice moving: leave those alone
-                if (cut < (hi - lo + 1) / 10) for (int k = 0; k < BINS; k++) gain[k] = 1;
-                if (click && !inClick) { Removed++; if (HitLog != null) HitLog.Add(frames); }
-                inClick = click;
-            }
-            for (int c = 0; c < 2; c++)
-            {
-                double[] re = (double[])sRe[c][center].Clone(), im = (double[])sIm[c][center].Clone();
-                for (int k = 0; k < BINS; k++)
-                {
-                    re[k] *= gain[k]; im[k] *= gain[k];
-                    if (k > 0 && k < N / 2) { re[N - k] *= gain[k]; im[N - k] *= gain[k]; }
-                }
-                Fft.Run(re, im, true);
-                double[] acc = outAcc[c];
-                for (int i = 0; i < N; i++) acc[i] += re[i] / N * win[i];   // sqrt-Hann² at 50% overlap sums to 1
-                Array.Copy(acc, 0, outFifo[c], 0, H);
-                Array.Copy(acc, H, acc, 0, N - H);
-                Array.Clear(acc, N - H, H);
-            }
+            var f = filter;
+            f.Strength = strength.Value / 100.0;
+            f.Curve = Math.Pow(2, (sens.Value - 50) / 25);   // 50: as trained; higher takes more off anything that may be a key
+            f.Floor = Db(-maxRed.Value);
+            for (int i = 0; i < B; i++) f.Process(input, output, 2 * i);
+            Info = "Clicks removed: " + f.Removed;
         }
     }
 
