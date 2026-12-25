@@ -273,6 +273,10 @@ namespace AppToMic
         public static List<string> CableNames() { return CablePairs().Select(o => o.Key.Split('|')[0]).ToList(); }
         public static string CleanLabel(string label) { return label; }
         public static string LabelProblem(string label, string forSink = null) { return "Cables can't be renamed on macOS"; }
+        // the cables are BlackHole's own devices: nothing to keep alive
+        public static event Action ServerCameBack { add { } remove { } }
+        public static void KeepCables() { }
+        public static void StopKeepingCables() { }
         public static bool EnsureCables() { return FindCableInput(false) != null; }
         public static string AddCable(string label = null) { return null; }
         public static bool RenameCable(string sink, string label) { return false; }
@@ -371,6 +375,7 @@ namespace AppToMic
         public volatile string Error;
         public volatile float Boost = 1;   // set (≠ 1) when the app should be muted for you while it's captured
         public volatile string Binary;     // app capture: the app (its processes come and go)
+        public bool FollowDefault { get; set; }   // only used on Linux
         readonly int pid; readonly string deviceId;
         Thread thread; volatile bool stop;
 

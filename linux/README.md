@@ -123,6 +123,8 @@ name have to be picked again.
   sound is there as a `.wav` in the same folder.
 - A sound recording that passes 4 GB (about 6 hours) becomes an RF64 file, the WAV for big files. It is still a `.wav`;
   some simple players can't open those.
+- If the sound system (PipeWire) stops or restarts, everything reconnects by itself within a few seconds: microphones,
+  speakers, app captures and the virtual microphones.
 
 ## Where things are
 
