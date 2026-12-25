@@ -743,11 +743,23 @@ namespace AppToMic
             lock (Lock)
             {
                 if (Links.Any(l => l.From == from && l.To == to && l.Port == port && l.FromPort == fromPort)) return false;
-                if (Reaches(to, from)) return false; // would create a loop
-                Links.Add(new Link { From = from, To = to, Port = port, FromPort = fromPort });
+                var link = new Link { From = from, To = to, Port = port, FromPort = fromPort };
+                if (!IsControl(link) && Reaches(to, from, false)) return false;
+                Links.Add(link);
                 dirty = true;
             }
             return true;
+        }
+
+        // on/off and number wires may lead back to an earlier node (its own loudness switching it off, say): that node
+        // then uses the value from one block (10 ms) earlier. A loop of only sound, video, text or language wires can't work.
+        static bool IsControl(Link l) { var k = l.From.KindOut(l.FromPort); return k == PortKind.Binary || k == PortKind.Number; }
+
+        // true when Connect refuses a wire that would otherwise fit, because it would feed a node its own output
+        public bool WouldLoop(Node from, Node to, int port, int fromPort)
+        {
+            if (!Fits(from, to, port, fromPort) || IsControl(new Link { From = from, To = to, Port = port, FromPort = fromPort })) return false;
+            lock (Lock) return Reaches(to, from, false);
         }
 
         public void Disconnect(Link l) { lock (Lock) { Links.Remove(l); dirty = true; } }
@@ -757,7 +769,8 @@ namespace AppToMic
             lock (Lock) { if (Links.RemoveAll(l => !Fits(l.From, l.To, l.Port, l.FromPort)) > 0) dirty = true; }
         }
 
-        bool Reaches(Node a, Node target)
+        // can target be reached from a along the wires (control: also along on/off and number wires)?
+        bool Reaches(Node a, Node target, bool control)
         {
             var stack = new Stack<Node>(); var seen = new HashSet<Node>();
             stack.Push(a);
@@ -766,7 +779,7 @@ namespace AppToMic
                 var n = stack.Pop();
                 if (n == target) return true;
                 if (!seen.Add(n)) continue;
-                foreach (var l in Links) if (l.From == n) stack.Push(l.To);
+                foreach (var l in Links) if (l.From == n && (control || !IsControl(l))) stack.Push(l.To);
             }
             return false;
         }
@@ -789,12 +802,23 @@ namespace AppToMic
             var indeg = Nodes.ToDictionary(n => n, n => Links.Count(l => l.To == n));
             var q = new Queue<Node>(Nodes.Where(n => indeg[n] == 0));
             order = new List<Node>();
-            while (q.Count > 0)
+            var placed = new HashSet<Node>();
+            while (order.Count < Nodes.Count)
             {
-                var n = q.Dequeue(); order.Add(n);
-                foreach (var l in Links) if (l.From == n && --indeg[l.To] == 0) q.Enqueue(l.To);
+                if (q.Count == 0) q.Enqueue(LoopStart(placed));
+                var n = q.Dequeue(); order.Add(n); placed.Add(n);
+                foreach (var l in Links) if (l.From == n && --indeg[l.To] == 0 && !placed.Contains(l.To)) q.Enqueue(l.To);
             }
             dirty = false;
+        }
+
+        // Every node left waits for another one, so there's a loop: the node in it to run first is one that waits only
+        // for on/off or number wires. By id, so the choice stays the same when nodes are clicked to the front.
+        Node LoopStart(HashSet<Node> placed)
+        {
+            var left = Nodes.Where(n => !placed.Contains(n)).OrderBy(n => n.Id).ToList();
+            return left.FirstOrDefault(n => Links.All(l => l.To != n || placed.Contains(l.From) || IsControl(l))
+                    && Links.Any(l => l.From == n && Reaches(l.To, n, true))) ?? left[0];
         }
 
         // Called by the engine thread with Lock held.

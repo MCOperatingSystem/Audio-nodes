@@ -28,6 +28,7 @@ namespace AppToMic
         DragKind drag;
         Node dragNode; Param dragParam; int dragFromPort;
         bool dragMoved;   // a setting pressed but not moved is a click: type its number
+        string hint; PointF hintAt; DateTime hintUntil;   // why the last wire was refused, shown where it was dropped
         Point dragStart; PointF mouse, dragOrigin; float dragNorm;
         readonly Dictionary<Node, float> meters = new Dictionary<Node, float>();
         readonly Timer timer = new Timer { Interval = 33 };
@@ -208,6 +209,12 @@ namespace AppToMic
             }
             g.ResetTransform();
 
+            if (hint != null && DateTime.UtcNow < hintUntil)
+            {
+                var hr = new RectangleF(hintAt.X * zoom + 12, hintAt.Y * zoom + 12, g.MeasureString(hint, bold).Width + 16, 24);
+                g.FillRectangle(SystemBrushes.Window, hr);
+                Txt(g, hint, bold, new RectangleF(hr.X + 6, hr.Y, hr.Width, hr.Height), Color.OrangeRed, Near);
+            }
             if (Math.Abs(zoom - 1) > 0.01f)
                 Txt(g, Math.Round(zoom * 100) + "%", small, new RectangleF(Width - 70, Height - 22, 62, 18), SystemColors.GrayText, Far);
         }
@@ -516,6 +523,10 @@ namespace AppToMic
                     port = target == null ? 0 : PickPort(dragNode, dragFromPort, target);
                 }
                 if (target != null && Graph.Connect(dragNode, target, port, dragFromPort)) Fire();
+                else if (target != null && Graph.WouldLoop(dragNode, target, port, dragFromPort))
+                {
+                    hint = "Not connected: this would feed the node its own output."; hintAt = p; hintUntil = DateTime.UtcNow.AddSeconds(5);
+                }
                 else if (target == null)
                 {   // dropped on empty canvas: offer the nodes that can take this wire, and connect the one picked
                     var from = dragNode; int fp = dragFromPort;
@@ -732,7 +743,7 @@ namespace AppToMic
                     c.X = n.X + 30; c.Y = n.Y + 30; Graph.Add(c); selection.Clear(); selection.Add(c); Fire();
                 });
                 menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add(selection.Count > 1 ? "Tidy " + selection.Count + " nodes (Ctrl+L)" : "Tidy layout (Ctrl+L)", null, delegate { TidyUp(); });
+                menu.Items.Add(selection.Count > 1 ? "Tidy the selected nodes and what they're wired to (Ctrl+L)" : "Tidy layout (Ctrl+L)", null, delegate { TidyUp(); });
                 if (lastTidy != null) menu.Items.Add("Undo tidy (Ctrl+Z)", null, delegate { UndoTidy(); });
                 menu.Items.Add(new ToolStripSeparator());
                 if (selection.Count > 1)
@@ -847,15 +858,16 @@ namespace AppToMic
 
         // Adds another layout's nodes and wires below the ones already here (the examples), selects them and
         // scrolls to them. The nodes start at once if the engine is running.
-        // Tidy: the selected nodes if more than one is selected, otherwise all of them
+        // Tidy: the selected nodes and what they're wired to if more than one is selected, otherwise all of them
         Dictionary<Node, float[]> lastTidy;
         public void TidyUp()
         {
             if (Graph == null) return;
             var which = selection.Count > 1 ? selection.ToList() : Snapshot();
             if (which.Count == 0) return;
-            lastTidy = Tidy.Arrange(Graph, which, NodeW, n => (float)HeightOf(n));
-            if (selection.Count <= 1) pan = new PointF(40 - which.Min(n => n.X), 40 - which.Min(n => n.Y));
+            lastTidy = Tidy.Arrange(Graph, which, NodeW, n => (float)HeightOf(n),
+                l => (float)(OutPort(l.From, l.FromPort).Y - RectOf(l.From).Top), l => (float)(InPort(l.To, l.Port).Y - RectOf(l.To).Top));
+            if (lastTidy.Count == Snapshot().Count) pan = new PointF(40 - lastTidy.Keys.Min(n => n.X), 40 - lastTidy.Keys.Min(n => n.Y));
             Fire(); Invalidate();
         }
         public void UndoTidy()

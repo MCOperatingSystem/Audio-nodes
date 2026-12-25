@@ -69,7 +69,7 @@ namespace AppToMic
             importBtn.Click += delegate { ImportLayout(); };
             modulesBtn.Click += delegate { ShowModules(); };
             tidyBtn.Click += delegate { ShowPage(false); editor.TidyUp(); };
-            ToolTip.SetTip(tidyBtn, "Arrange the nodes left to right along the wires, no overlaps (Ctrl+L). Only the selected ones if several are selected. Ctrl+Z undoes it.");
+            ToolTip.SetTip(tidyBtn, "Arrange the nodes left to right along the wires, no overlaps (Ctrl+L). Only the selected ones and what they're wired to if several are selected. Ctrl+Z undoes it.");
             exportBtn.Click += delegate { ExportLayout(); };
             status.Margin = new Thickness(10, 0, 0, 0);
             bar.Children.Add(cablesBtn); bar.Children.Add(speechBtn); bar.Children.Add(modulesBtn); bar.Children.Add(tidyBtn); bar.Children.Add(importBtn); bar.Children.Add(exportBtn); bar.Children.Add(status);
@@ -123,14 +123,16 @@ namespace AppToMic
 
             ShowPage(false);
             StartEngine();   // always running while the window is open
+            Audio.ServerCameBack += () => SetStatus("The computer's sound system restarted at " + DateTime.Now.ToString("t") + ". Reconnected.", Skin.Text);
+            Audio.KeepCables();   // makes the virtual microphones again whenever the audio server restarts
             Installer.EnsureFor(Snapshot());   // anything the layout's nodes need that isn't on this computer yet
             if (!File.Exists(Profiles.PathOf(Profiles.Current))) try { graph.Save(Profiles.PathOf(Profiles.Current)); } catch { }
             history.Record(graph.ToText());
             UpdateButtons();
             autoTick.Tick += delegate { AutoSwitch(); };
             autoTick.Start();
-            Closing += delegate { editor.CommitTyping(); Save(); engine.Stop(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
-            AppDomain.CurrentDomain.ProcessExit += delegate { AppMute.ReleaseAll(); };
+            Closing += delegate { editor.CommitTyping(); Save(); engine.Stop(); Audio.StopKeepingCables(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
+            AppDomain.CurrentDomain.ProcessExit += delegate { Audio.StopKeepingCables(); AppMute.ReleaseAll(); };
             AppDomain.CurrentDomain.UnhandledException += delegate { AppMute.ReleaseAll(); };
         }
 

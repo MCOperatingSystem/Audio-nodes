@@ -65,12 +65,15 @@ namespace AppToMic
             try { Thread.CurrentThread.Priority = ThreadPriority.Highest; } catch { }
         }
 
-        public static List<DeviceInfo> GetDevices(int flow)
+        public static List<DeviceInfo> GetDevices(int flow) { return AskDevices(flow) ?? new List<DeviceInfo>(); }
+
+        // null when the audio server doesn't answer (it isn't running, or is just starting again): not the same as "no devices"
+        static List<DeviceInfo> AskDevices(int flow)
         {
             var list = new List<DeviceInfo>();
             using (var doc = Sh.Json("pactl", "-f", "json", "list", flow == RENDER ? "sinks" : "sources"))
             {
-                if (doc == null || doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+                if (doc == null || doc.RootElement.ValueKind != JsonValueKind.Array) return null;
                 foreach (var d in doc.RootElement.EnumerateArray())
                 {
                     string name = d.Str("name");
@@ -108,11 +111,14 @@ namespace AppToMic
         // create false: only look (used when a node is merely made, so a deleted cable stays deleted until one plays into it)
         public static DeviceInfo FindCableInput(bool create = true)
         {
+            if (!create) return GetDevices(RENDER).FirstOrDefault(x => x.Id == CableSink);
+            lock (cableWork)
             try
             {
-                var devs = GetDevices(RENDER);
+                var devs = AskDevices(RENDER);
+                if (devs == null) return null;   // no answer: it may well be there, a second one must not be made
                 var d = devs.FirstOrDefault(x => x.Id == CableSink);
-                if (d != null || !create) return d;
+                if (d != null) return d;
                 var cables = LoadCables();
                 if (!cables.Any(c => c.Key == CableSink)) { cables.Insert(0, new KeyValuePair<string, string>(CableSink, DefaultLabel(CableSink))); SaveCables(cables); }
                 if (!CreateCable(CableSink, CableSource, LabelOf(CableSink))) return null;
@@ -124,9 +130,10 @@ namespace AppToMic
         // ---- virtual cables. "apptomic" is the one the "Virtual mic" output uses (made again whenever that needs it);
         // more can be added for "App output" nodes. Each one has a name the user picks.
         // They disappear when the audio server restarts, so they are kept in cables.txt ("sink<TAB>name" per line)
-        // and recreated on start.
+        // and recreated on start and whenever the server comes back (KeepCables).
         static readonly string CablesFile = Path.Combine(AppPaths.Config, "cables.txt");
         static readonly object cablesLock = new object();
+        static readonly object cableWork = new object();   // held while cables are made, renamed or deleted: several threads do that
         public static string SourceOf(string sink) { return sink + "_mic"; }
         public const string CableHint = "Couldn't create the virtual microphone. Is PipeWire (with pipewire-pulse) running?";
         // what other apps pick as their microphone to hear this cable
@@ -198,15 +205,99 @@ namespace AppToMic
         // Create whichever cables are missing. Returns false if one couldn't be made (no PipeWire / PulseAudio server?).
         public static bool EnsureCables()
         {
-            bool ok = true;
-            var have = new HashSet<string>(GetDevices(RENDER).Select(d => d.Id));
-            foreach (var c in LoadCables())
-                if (!have.Contains(c.Key) && !CreateCable(c.Key, SourceOf(c.Key), c.Value)) ok = false;
-            return ok;
+            lock (cableWork)
+            {
+                var sinks = AskDevices(RENDER); var sources = AskDevices(CAPTURE);
+                if (sinks == null || sources == null) return false;   // no answer: they may well be there, second ones must not be made
+                bool ok = true;
+                foreach (var c in LoadCables())
+                {
+                    bool sink = sinks.Any(d => d.Id == c.Key), source = sources.Any(d => d.Id == SourceOf(c.Key));
+                    if (sink && source) continue;
+                    if (!(sink ? CreateCableSource(c.Key, SourceOf(c.Key), c.Value) : CreateCable(c.Key, SourceOf(c.Key), c.Value))) ok = false;
+                }
+                return ok;
+            }
+        }
+
+        // ---- the audio server going away (it crashed, was updated, or the desktop restarted it). Every device goes at
+        // once then: the virtual cables for good, and all our streams end. The cables are made again here, the capture
+        // and playback threads reconnect themselves (WaitForDevice).
+        public static event Action ServerCameBack;   // raised on a background thread, cables already made again
+        static readonly object keepLock = new object();
+        static Process listening; static bool keeping;
+
+        public static void KeepCables()
+        {
+            lock (keepLock) { if (keeping) return; keeping = true; }
+            new Thread(() =>
+            {
+                bool lost = false; int pause = 1000;
+                while (true)
+                {
+                    // "pactl subscribe" stays connected until the server goes away, so nothing has to be asked over and over
+                    try
+                    {
+                        var psi = new ProcessStartInfo("pactl") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                        psi.ArgumentList.Add("subscribe");
+                        using (var p = new Process { StartInfo = psi })
+                        {
+                            lock (keepLock) { if (!keeping) return; p.Start(); listening = p; }
+                            p.ErrorDataReceived += (s, e) => { };
+                            p.BeginErrorReadLine();
+                            // connected first, then looked: a restart in between is noticed too
+                            if (EnsureCables()) { if (lost && ServerCameBack != null) ServerCameBack(); lost = false; pause = 1000; }
+                            else lost = true;
+                            // after a failed try the server may be there but not ready: look again instead of listening
+                            if (lost) { try { p.Kill(); } catch { } }
+                            else { while (p.StandardOutput.ReadLine() != null) { } lost = true; lock (movedFrom) movedFrom.Clear(); }
+                            lock (keepLock) listening = null;
+                        }
+                    }
+                    catch { lost = true; }
+                    lock (keepLock) if (!keeping) return;
+                    Thread.Sleep(pause);
+                    if (lost && pause < 5000) pause += 500;
+                }
+            }) { IsBackground = true, Name = "cables" }.Start();
+        }
+
+        public static void StopKeepingCables()
+        {
+            lock (keepLock) { keeping = false; var p = listening; if (p != null) try { p.Kill(); } catch { } }
+        }
+
+        // After a stream broke off: wait until its device is there again. Opening it before that would silently get
+        // another device (a missing microphone: whatever the default one is). Returns the device to open, or null when stopped.
+        // followDefault: any microphone will do if the one used before doesn't come back.
+        public static string WaitForDevice(int flow, string id, bool followDefault, Func<bool> stopped, Action<string> say)
+        {
+            var since = Stopwatch.StartNew(); bool answered = false;
+            while (!stopped())
+            {
+                var devs = AskDevices(flow);
+                if (devs == null) say("Sound stopped, reconnecting…");
+                else
+                {
+                    if (!answered) { answered = true; since.Restart(); }
+                    if (!string.IsNullOrEmpty(id) && devs.Any(d => d.Id == id)) return id;
+                    if (id == CableSink) FindCableInput(); else if (IsOurs(id)) EnsureCables();
+                    // USB devices show up a moment after the server does
+                    if (followDefault && (string.IsNullOrEmpty(id) || since.ElapsedMilliseconds > 8000))
+                    {
+                        string def = RealDefaultSource();
+                        if (def != "") return def;
+                    }
+                    say(followDefault ? "No microphone found" : IsOurs(id) ? "Waiting for the virtual cable…" : "Not found, is it plugged in?");
+                }
+                for (int i = 0; i < 5 && !stopped(); i++) Thread.Sleep(100);
+            }
+            return null;
         }
 
         // Make a new cable with the given name (null: a numbered one). Returns its sink, or null.
-        public static string AddCable(string label = null)
+        public static string AddCable(string label = null) { lock (cableWork) return AddCableNow(label); }
+        static string AddCableNow(string label)
         {
             var cables = LoadCables();
             int i = 2; while (cables.Any(c => c.Key == CableSink + i) || DeviceExists(CableSink + i)) i++;
@@ -222,7 +313,8 @@ namespace AppToMic
 
         // Give a cable a new name. The devices are made again under it; what was playing into the cable or
         // recording from it is put back on it.
-        public static bool RenameCable(string sink, string label)
+        public static bool RenameCable(string sink, string label) { lock (cableWork) return RenameCableNow(sink, label); }
+        static bool RenameCableNow(string sink, string label)
         {
             label = CleanLabel(label);
             if (label == null) return false;
@@ -283,8 +375,11 @@ namespace AppToMic
         // (The main one comes back if a "Virtual mic" output needs it.)
         public static void RemoveCable(string sink)
         {
-            UnloadCable(sink);
-            var cables = LoadCables(); cables.RemoveAll(c => c.Key == sink); SaveCables(cables);
+            lock (cableWork)
+            {
+                UnloadCable(sink);
+                var cables = LoadCables(); cables.RemoveAll(c => c.Key == sink); SaveCables(cables);
+            }
         }
 
         // Every cable that currently exists: Key "sink|source" (we play into the sink, an app records the source).
@@ -362,6 +457,7 @@ namespace AppToMic
                 return recs.Count;
             }
             int want = SourceIndex(source);
+            if (want < 0) return recs.Count;   // not there (yet): nothing to move them to
             foreach (var r in recs)
             {
                 if (r.SourceIndex == want) continue;
@@ -371,13 +467,18 @@ namespace AppToMic
             return recs.Count;
         }
 
-        // A null sink plus a source fed from it. Lives until the audio server restarts (it is recreated on start).
+        // A null sink plus a source fed from it. Lives until the audio server restarts (KeepCables makes it again).
         public static bool CreateCable(string sink, string source, string label)
         {
             int code;
             Sh.Run(out code, "pactl", "load-module", "module-null-sink", "sink_name=" + sink,
                 "sink_properties=" + Description(label + "-Output"), "channel_map=front-left,front-right", "rate=" + RATE);
-            if (code != 0) return false;
+            return code == 0 && CreateCableSource(sink, source, label);
+        }
+
+        static bool CreateCableSource(string sink, string source, string label)
+        {
+            int code;
             Sh.Run(out code, "pactl", "load-module", "module-remap-source", "master=" + sink + ".monitor", "source_name=" + source,
                 "source_properties=" + Description(label + "-Microphone"), "channel_map=front-left,front-right");
             return code == 0;
@@ -457,8 +558,10 @@ namespace AppToMic
         public volatile string Error;
         public volatile float Boost = 1;   // app capture: undoes the volume reduction used to keep the app out of your headphones
         public volatile string Binary;     // app capture: also follow this program name (its process id changes when it restarts)
-        readonly int pid; readonly string deviceId;
+        public bool FollowDefault;         // microphone: the one to use is "the default one", so another will do if it's gone
+        readonly int pid; string deviceId;
         Thread thread, linker; volatile bool stop;
+        volatile string captureNode;       // app capture: the node to link the app to, null while there is none
         Process child;
         static int serial;
 
@@ -479,44 +582,81 @@ namespace AppToMic
             if (linker != null) linker.Join(2000);
         }
 
+        // Keeps going when the stream breaks off (the audio server restarted): waits for the microphone and opens it again.
+        // Error says what's wrong meanwhile, and is null again once there is sound.
         void RunDevice()
         {
             Audio.BoostThread();
-            IntPtr s = IntPtr.Zero;
-            try
+            float[] f = new float[Engine.BLOCK * 2];
+            bool wait = string.IsNullOrEmpty(deviceId);
+            while (!stop)
             {
-                s = Pulse.Open(Pulse.RECORD, deviceId, "Microphone", 10);
-                float[] f = new float[Engine.BLOCK * 2];
-                while (!stop)
+                IntPtr s = IntPtr.Zero;
+                try
                 {
-                    int err;
-                    if (Pulse.pa_simple_read(s, f, (UIntPtr)(f.Length * 4), out err) < 0) throw new Exception(Pulse.Error(err));
-                    Ring.Write(f, Engine.BLOCK);
+                    if (wait)
+                    {
+                        string id = Audio.WaitForDevice(Audio.CAPTURE, deviceId, FollowDefault, () => stop, t => Error = t);
+                        if (id == null) return;
+                        deviceId = id;
+                    }
+                    s = Pulse.Open(Pulse.RECORD, deviceId, "Microphone", 10);
+                    while (!stop)
+                    {
+                        int err;
+                        if (Pulse.pa_simple_read(s, f, (UIntPtr)(f.Length * 4), out err) < 0) throw new Exception(Pulse.Error(err));
+                        Ring.Write(f, Engine.BLOCK);
+                        if (Error != null) Error = null;
+                    }
                 }
+                catch (Exception e) { if (!stop) Error = e.Message; }
+                finally { if (s != IntPtr.Zero) Pulse.pa_simple_free(s); }
+                wait = true;
+                Pause(500);
             }
-            catch (Exception e) { if (!stop) Error = e.Message; }
-            finally { if (s != IntPtr.Zero) Pulse.pa_simple_free(s); }
+        }
+
+        void Pause(int ms) { for (int i = 0; i < ms / 100 && !stop; i++) Thread.Sleep(100); }
+
+        // One capture after another: when it ends by itself (the audio server restarted) a new one is started.
+        void RunApp()
+        {
+            Audio.BoostThread();
+            linker = new Thread(LinkLoop) { IsBackground = true, Name = "capture-link" };
+            linker.Start();
+            int pause = 500;
+            while (!stop)
+            {
+                bool heard = false;
+                try { heard = CaptureApp(); if (!stop) Error = "Sound stopped, reconnecting…"; }
+                catch (System.ComponentModel.Win32Exception) { if (!stop) Error = "pw-record wasn't found. Install the pipewire package."; }
+                catch (Exception e) { if (!stop) Error = e.Message; }
+                pause = heard ? 500 : Math.Min(5000, pause * 2);   // doesn't work at all: try less often
+                Pause(pause);
+            }
         }
 
         // pw-record makes a capture node that is connected to nothing; the linker thread then wires
         // every stream of the app into it. The app keeps playing wherever it was playing.
-        void RunApp()
+        // Returns (when the capture ended) whether anything came out of it.
+        bool CaptureApp()
         {
-            Audio.BoostThread();
             string node = "apptomic-capture-" + Environment.ProcessId + "-" + Interlocked.Increment(ref serial);
+            bool heard = false;
             try
             {
                 var psi = new ProcessStartInfo("pw-record") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
                 foreach (var a in new[] { "--target", "0", "--rate", Audio.RATE.ToString(), "--channels", "2", "--format", "f32", "--raw",
                     "--latency", "10ms", "-P", "{ node.name=" + node + " node.description=\"Audio Nodes capture\" media.name=\"Audio Nodes capture\" }", "-" })
                     psi.ArgumentList.Add(a);
-                child = Process.Start(psi);
-                child.ErrorDataReceived += (s, e) => { };
-                child.BeginErrorReadLine();
-                linker = new Thread(() => LinkLoop(node)) { IsBackground = true, Name = "capture-link" };
-                linker.Start();
+                var p = Process.Start(psi);
+                child = p;
+                if (stop) return false;   // stopped just now: Stop() may not have seen this one (it's killed below)
+                p.ErrorDataReceived += (s, e) => { };
+                p.BeginErrorReadLine();
+                captureNode = node;
 
-                var stream = child.StandardOutput.BaseStream;
+                var stream = p.StandardOutput.BaseStream;
                 byte[] b = new byte[Engine.BLOCK * 8];
                 float[] f = new float[Engine.BLOCK * 2];
                 int have = 0;
@@ -527,6 +667,7 @@ namespace AppToMic
                     have += got;
                     int frames = have / 8;
                     if (frames == 0) continue;
+                    if (!heard) { heard = true; Error = null; }
                     Buffer.BlockCopy(b, 0, f, 0, frames * 8);
                     int rest = have - frames * 8;
                     if (rest > 0) Buffer.BlockCopy(b, frames * 8, b, 0, rest);
@@ -543,22 +684,23 @@ namespace AppToMic
                     }
                     Ring.Write(f, frames);
                 }
-                if (!stop) Error = "The capture stopped (is PipeWire running?).";
+                return heard;
             }
-            catch (Exception e) { if (!stop) Error = e is System.ComponentModel.Win32Exception ? "pw-record wasn't found. Install the pipewire package." : e.Message; }
             finally
             {
+                captureNode = null;
                 var c = child; child = null;
                 if (c != null) { try { if (!c.HasExited) c.Kill(); } catch { } c.Dispose(); }
             }
         }
 
-        void LinkLoop(string node)
+        void LinkLoop()
         {
             while (!stop)
             {
-                try { LinkOnce(node); } catch { }
-                for (int i = 0; i < 10 && !stop; i++) Thread.Sleep(100);
+                string node = captureNode;
+                if (node != null) try { LinkOnce(node); } catch { }
+                Pause(node == null ? 200 : 1000);
             }
         }
 
@@ -634,17 +776,32 @@ namespace AppToMic
 
         public void Stop() { stop = true; if (thread != null) thread.Join(2000); }
 
+        // Keeps going when the stream breaks off (the audio server restarted): waits for the device and opens it again.
+        // Error says what's wrong meanwhile, and is null again once it plays.
         void Run()
         {
             Audio.BoostThread();
+            while (!stop)
+            {
+                try { Play(); }
+                catch (Exception e) { if (!stop) Error = e.Message; }
+                if (stop) break;
+                for (int i = 0; i < 5 && !stop; i++) Thread.Sleep(100);
+                Audio.WaitForDevice(Audio.RENDER, deviceId, false, () => stop, t => Error = t);
+            }
+        }
+
+        void Play()
+        {
             IntPtr s = IntPtr.Zero;
             // The first output to open becomes the clock: the server only takes a block when the device
             // needs one, so a blocking write paces the whole graph.
-            bool master = Engine.TryClaimClock(this);
+            bool master = false;
             try
             {
                 const int latencyMs = 40;
                 s = Pulse.Open(Pulse.PLAYBACK, deviceId, "Output", latencyMs);
+                master = Engine.TryClaimClock(this);
                 BufFrames = Audio.RATE * latencyMs / 1000;
                 const int B = Engine.BLOCK;
                 float[] f = new float[B * 2];
@@ -671,9 +828,9 @@ namespace AppToMic
                     if (n < B) Array.Clear(f, n * 2, (B - n) * 2);   // silence keeps the device (and this loop) on time
                     int err;
                     if (Pulse.pa_simple_write(s, f, (UIntPtr)(B * 8), out err) < 0) throw new Exception(Pulse.Error(err));
+                    if (Error != null) Error = null;
                 }
             }
-            catch (Exception e) { if (!stop) Error = e.Message; }
             finally
             {
                 Engine.ReleaseClock(this);
