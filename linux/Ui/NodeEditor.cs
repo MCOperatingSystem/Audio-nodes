@@ -11,6 +11,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -32,6 +33,7 @@ namespace AppToMic
         enum DragKind { None, Node, Link, Param, Pan, Box }
         DragKind drag;
         Node dragNode; Param dragParam; int dragFromPort;
+        bool dragMoved;   // a setting pressed but not moved is a click: type its number
         string hint; Point hintAt; DateTime hintUntil;   // why the last wire was refused, shown where it was dropped
         Point dragStart, mouse, dragOrigin, lastScreen; float dragNorm;
         readonly Dictionary<Node, float> meters = new Dictionary<Node, float>();
@@ -42,7 +44,16 @@ namespace AppToMic
         {
             Focusable = true;
             ClipToBounds = true;
-            timer.Tick += delegate { InvalidateVisual(); };
+            timer.Tick += delegate
+            {
+                if (typeParam != null)
+                {
+                    if (Graph == null || !Snapshot().Contains(typeNode)) EndTyping(false);   // its node was removed
+                    else InvalidateArrange();
+                }
+                InvalidateVisual();
+            };
+            InitTyping();
         }
 
         protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) { base.OnAttachedToVisualTree(e); timer.Start(); }
@@ -503,7 +514,7 @@ namespace AppToMic
             {
                 if (!ParamRect(n, i).Contains(p)) continue;
                 var prm = n.Params[i];
-                if (prm.Kind == ParamKind.Float) { drag = DragKind.Param; dragParam = prm; dragStart = screen; dragNorm = prm.Norm; Cursor = SizeWE; }
+                if (prm.Kind == ParamKind.Float) { drag = DragKind.Param; dragNode = n; dragParam = prm; dragStart = screen; dragNorm = prm.Norm; dragMoved = false; Cursor = SizeWE; }
                 else if (prm.Kind == ParamKind.Toggle) { prm.On = !prm.On; if (prm.OnChanged != null) prm.OnChanged(); Fire(); }
                 else if (prm.Kind == ParamKind.Button) { e.Pointer.Capture(null); if (prm.OnChanged != null) prm.OnChanged(); }
                 else if (prm.Kind == ParamKind.Text) { e.Pointer.Capture(null); EditText(n, prm); }
@@ -527,6 +538,11 @@ namespace AppToMic
                 case DragKind.Node: foreach (var kv in dragOrigins) { kv.Key.X = (float)(kv.Value.X + dx); kv.Key.Y = (float)(kv.Value.Y + dy); } break;
                 case DragKind.Pan: pan = new Point(dragOrigin.X + dx, dragOrigin.Y + dy); break;
                 case DragKind.Param:
+                    if (!dragMoved)
+                    {   // a hand is never perfectly still during a click
+                        if (Math.Abs(screen.X - dragStart.X) < 4) break;
+                        dragMoved = true; dragStart = screen;
+                    }
                     double range = Has(e.KeyModifiers, KeyModifiers.Shift) ? 1500 : 200;
                     dragParam.Norm = dragNorm + (float)((screen.X - dragStart.X) / range);
                     if (dragParam.OnChanged != null) dragParam.OnChanged();
@@ -568,10 +584,12 @@ namespace AppToMic
                 var box = BoxRect(boxStart, p);
                 foreach (var n in Snapshot()) if (box.Intersects(RectOf(n))) selection.Add(n);
             }
-            if (drag == DragKind.Node || drag == DragKind.Param) Fire();
+            var clicked = drag == DragKind.Param && !dragMoved ? dragParam : null; var clickedOn = dragNode;
+            if (drag == DragKind.Node || (drag == DragKind.Param && dragMoved)) Fire();
             drag = DragKind.None; dragNode = null; dragParam = null;
             Cursor = Cursor.Default;
             InvalidateVisual();
+            if (clicked != null) StartTyping(clickedOn, clicked);
         }
 
         // wire dropped on a node's body: use the first free input that fits, else the first that fits
@@ -590,17 +608,14 @@ namespace AppToMic
             if (n == null) return;
             for (int i = 0; i < n.Params.Count; i++)
                 if (ParamRect(n, i).Contains(p) && n.Params[i].Kind == ParamKind.Float)
-                {
-                    n.Params[i].Value = n.Params[i].Default;
-                    if (n.Params[i].OnChanged != null) n.Params[i].OnChanged();
-                    Fire();
-                }
+                    SetNumber(n.Params[i], n.Params[i].Default);
         }
 
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
         {
             base.OnPointerWheelChanged(e);
             if (Graph == null || e.Delta.Y == 0) return;
+            if (typeParam != null) { EndTyping(true); Focus(); }
             e.Handled = true;
             var screen = e.GetPosition(this);
             var p = L(screen);
@@ -633,7 +648,7 @@ namespace AppToMic
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (Graph == null) return;
+            if (Graph == null || typeParam != null) return;   // typing a number: keys belong to its box
             bool ctrl = Has(e.KeyModifiers, KeyModifiers.Control), shift = Has(e.KeyModifiers, KeyModifiers.Shift);
             if (e.Key == Key.Delete && selection.Count > 0) { foreach (var n in selection.ToList()) Graph.Remove(n); selection.Clear(); Fire(); e.Handled = true; }
             else if (ctrl && e.Key == Key.Z && lastTidy != null) { UndoTidy(); e.Handled = true; }
@@ -649,6 +664,87 @@ namespace AppToMic
                 var c = new Point(w / 2 / zoom - pan.X, h / 2 / zoom - pan.Y);
                 zoom = 1; pan = new Point(w / 2 - c.X, h / 2 - c.Y); InvalidateVisual(); e.Handled = true;
             }
+        }
+
+        // ---------------------------------------------------------------- typing a number
+        // Click a number (without dragging) to type it. Enter or clicking elsewhere applies it, Esc cancels.
+        // A quick second click (double-click) puts the default back, and the box stays open to type over it.
+        readonly TextBox typeBox = new TextBox { IsVisible = false, MinHeight = 0, MinWidth = 0, TextAlignment = TextAlignment.Right, VerticalContentAlignment = VerticalAlignment.Center, BorderThickness = new Thickness(1), ContextFlyout = null };
+        Node typeNode; Param typeParam; string typeStart;
+        DateTime typeSince;
+
+        void InitTyping()
+        {
+            LogicalChildren.Add(typeBox); VisualChildren.Add(typeBox);
+            typeBox.LostFocus += delegate { EndTyping(true); };
+            typeBox.AddHandler(KeyDownEvent, (s, e) =>
+            {
+                if (e.Key != Key.Enter && e.Key != Key.Escape) return;
+                e.Handled = true;
+                EndTyping(e.Key == Key.Enter);
+                Focus();
+            }, RoutingStrategies.Tunnel);
+            typeBox.AddHandler(PointerPressedEvent, (s, e) =>
+            {
+                if (e.ClickCount != 2 || typeParam == null || (DateTime.UtcNow - typeSince).TotalMilliseconds > 500) return;
+                e.Handled = true;
+                ResetWhileTyping();
+            }, RoutingStrategies.Tunnel);
+            typeBox.PointerPressed += (s, e) => { e.Handled = true; };   // a click in the box isn't one on the canvas
+        }
+
+        void StartTyping(Node n, Param p)
+        {
+            EndTyping(true);
+            typeNode = n; typeParam = p; typeSince = DateTime.UtcNow;
+            typeBox.Text = typeStart = p.Typed();
+            typeBox.IsVisible = true;
+            InvalidateArrange();
+            typeBox.Focus(); typeBox.SelectAll();
+        }
+
+        // the box covers the value (the name stays readable), at the canvas' zoom (but never too small to read)
+        protected override Size MeasureOverride(Size available) { typeBox.Measure(Size.Infinity); return new Size(); }
+        protected override Size ArrangeOverride(Size final)
+        {
+            int i = typeParam == null ? -1 : typeNode.Params.IndexOf(typeParam);
+            if (i >= 0)
+            {
+                var r = ParamRect(typeNode, i);
+                double h = Math.Max(20, r.Height * zoom);
+                typeBox.FontSize = Math.Max(11, Small * zoom);
+                typeBox.Padding = new Thickness(4 * zoom, 0);
+                double w = Math.Max(80, r.Width * 0.45 * zoom);
+                typeBox.Arrange(new Rect(r.Right * zoom - w, (r.Y + r.Height / 2) * zoom - h / 2, w, h));
+            }
+            return final;
+        }
+
+        public void CommitTyping() { EndTyping(true); }
+
+        void EndTyping(bool apply)
+        {
+            if (typeParam == null) return;
+            var p = typeParam; string text = typeBox.Text ?? "";
+            typeNode = null; typeParam = null;   // first: hiding the box takes its focus away, which ends up here again
+            typeBox.IsVisible = false;
+            float value;
+            if (!apply || text.Trim() == typeStart || !p.TryType(text, out value)) return;
+            SetNumber(p, value);
+        }
+
+        void SetNumber(Param p, float value)
+        {
+            p.Value = value;
+            if (p.OnChanged != null) p.OnChanged();
+            Fire();
+        }
+
+        void ResetWhileTyping()
+        {
+            SetNumber(typeParam, typeParam.Default);
+            typeBox.Text = typeStart = typeParam.Typed();
+            typeBox.SelectAll();
         }
 
         // ---------------------------------------------------------------- menus

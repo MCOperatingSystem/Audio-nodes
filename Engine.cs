@@ -390,6 +390,30 @@ namespace AppToMic
             return UnitBefore ? Unit + num : num + " " + Unit;
         }
 
+        // ---- typing a value: the text to start from (no unit), and reading what was typed ("50", "50 %", "-3,5", "1 000")
+        public string Typed() { return v.ToString("F" + Decimals, CultureInfo.InvariantCulture); }
+
+        // False when there is no number in the text. Rounded to the decimals the setting shows and kept inside Min..Max.
+        public bool TryType(string text, out float value)
+        {
+            value = v;
+            string s = (text ?? "").Trim();
+            if (Unit.Length > 0)
+            {   // only at the ends, so a unit with a digit in it ("m2") isn't read as part of the number
+                if (s.EndsWith(Unit, StringComparison.OrdinalIgnoreCase)) s = s.Substring(0, s.Length - Unit.Length);
+                else if (s.StartsWith(Unit, StringComparison.OrdinalIgnoreCase)) s = s.Substring(Unit.Length);
+            }
+            s = s.Replace('\u2212', '-').Replace(" ", "").Replace("\u00a0", "").Replace("\u202f", "").Replace("'", "");
+            int dot = s.LastIndexOf('.'), comma = s.LastIndexOf(',');
+            if (dot >= 0 && comma >= 0) s = dot > comma ? s.Replace(",", "") : s.Replace(".", "").Replace(',', '.');   // "1,234.5", "1.234,5"
+            else if (Decimals == 0 && System.Text.RegularExpressions.Regex.IsMatch(s, @"^[+-]?[1-9]\d{0,2}([.,]\d{3})+$")) s = s.Replace(",", "").Replace(".", "");   // "65,535"
+            else s = s.Replace(',', '.');
+            double d;
+            if (!double.TryParse(s, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out d)) return false;
+            value = (float)Math.Max(Min, Math.Min(Max, Math.Round(d, Decimals, MidpointRounding.AwayFromZero)));
+            return true;
+        }
+
         public string Save()
         {
             if (Kind == ParamKind.Choice) return Key + "\u001f" + Label;

@@ -30,7 +30,7 @@ namespace AppToMic
         static readonly string OpenCatsFile = Path.Combine(AppPaths.Config, "controls-open.txt");
         readonly TextBlock status = Skin.Label("");
         readonly TextBlock help = Skin.Label(
-            "Right-click: add node.   Drag right dot → node: connect.   Drag a value sideways to change it (Shift = fine, double-click = reset).   Del: remove node.", Skin.Dim);
+            "Right-click: add node.   Drag right dot → node: connect.   Click a number to type it, or drag it sideways (Shift = fine, double-click = reset).   Del: remove node.", Skin.Dim);
         readonly DispatcherTimer controlsTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         readonly DispatcherTimer watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         readonly DispatcherTimer saveSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
@@ -131,7 +131,7 @@ namespace AppToMic
             UpdateButtons();
             autoTick.Tick += delegate { AutoSwitch(); };
             autoTick.Start();
-            Closing += delegate { Save(); engine.Stop(); Audio.StopKeepingCables(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
+            Closing += delegate { editor.CommitTyping(); Save(); engine.Stop(); Audio.StopKeepingCables(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
             AppDomain.CurrentDomain.ProcessExit += delegate { Audio.StopKeepingCables(); AppMute.ReleaseAll(); };
             AppDomain.CurrentDomain.UnhandledException += delegate { AppMute.ReleaseAll(); };
         }
@@ -433,6 +433,7 @@ namespace AppToMic
             if (name == Profiles.Current) return;
             Graph g;
             try { g = Graph.Load(Profiles.PathOf(name)); } catch (Exception e) { SetStatus("Couldn't open the profile: " + e.Message, Skin.Bad); return; }
+            editor.CommitTyping();
             Save();                       // the profile being left keeps its latest state
             Profiles.Current = name;
             history.Clear();
