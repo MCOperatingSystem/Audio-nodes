@@ -685,7 +685,7 @@ namespace AppToMic
                     c.X = n.X + 30; c.Y = n.Y + 30; Graph.Add(c); selection.Clear(); selection.Add(c); Fire();
                 }));
                 menu.Items.Add(new Separator());
-                menu.Items.Add(Ui.Item(selection.Count > 1 ? "Tidy " + selection.Count + " nodes (Ctrl+L)" : "Tidy layout (Ctrl+L)", TidyUp));
+                menu.Items.Add(Ui.Item(selection.Count > 1 ? "Tidy the selected nodes and what they're wired to (Ctrl+L)" : "Tidy layout (Ctrl+L)", TidyUp));
                 if (lastTidy != null) menu.Items.Add(Ui.Item("Undo tidy (Ctrl+Z)", UndoTidy));
                 menu.Items.Add(new Separator());
                 if (selection.Count > 1)
@@ -799,15 +799,16 @@ namespace AppToMic
 
         // Adds another layout's nodes and wires below the ones already here (the examples), selects them and
         // scrolls to them. The nodes start at once if the engine is running.
-        // Tidy: the selected nodes if more than one is selected, otherwise all of them
+        // Tidy: the selected nodes and what they're wired to if more than one is selected, otherwise all of them
         Dictionary<Node, float[]> lastTidy;
         public void TidyUp()
         {
             if (Graph == null) return;
             var which = selection.Count > 1 ? selection.ToList() : Snapshot();
             if (which.Count == 0) return;
-            lastTidy = Tidy.Arrange(Graph, which, NodeW, n => (float)HeightOf(n));
-            if (selection.Count <= 1) pan = new Point(40 - which.Min(n => n.X), 40 - which.Min(n => n.Y));
+            lastTidy = Tidy.Arrange(Graph, which, NodeW, n => (float)HeightOf(n),
+                l => (float)(OutPort(l.From, l.FromPort).Y - RectOf(l.From).Top), l => (float)(InPort(l.To, l.Port).Y - RectOf(l.To).Top));
+            if (lastTidy.Count == Snapshot().Count) pan = new Point(40 - lastTidy.Keys.Min(n => n.X), 40 - lastTidy.Keys.Min(n => n.Y));
             Fire(); InvalidateVisual();
         }
         public void UndoTidy()

@@ -69,7 +69,7 @@ namespace AppToMic
             importBtn.Click += delegate { ImportLayout(); };
             modulesBtn.Click += delegate { ShowModules(); };
             tidyBtn.Click += delegate { ShowPage(false); editor.TidyUp(); };
-            ToolTip.SetTip(tidyBtn, "Arrange the nodes left to right along the wires, no overlaps (Ctrl+L). Only the selected ones if several are selected. Ctrl+Z undoes it.");
+            ToolTip.SetTip(tidyBtn, "Arrange the nodes left to right along the wires, no overlaps (Ctrl+L). Only the selected ones and what they're wired to if several are selected. Ctrl+Z undoes it.");
             exportBtn.Click += delegate { ExportLayout(); };
             status.Margin = new Thickness(10, 0, 0, 0);
             bar.Children.Add(cablesBtn); bar.Children.Add(speechBtn); bar.Children.Add(modulesBtn); bar.Children.Add(tidyBtn); bar.Children.Add(importBtn); bar.Children.Add(exportBtn); bar.Children.Add(status);
