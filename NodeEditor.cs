@@ -27,6 +27,7 @@ namespace AppToMic
         enum DragKind { None, Node, Link, Param, Pan, Box }
         DragKind drag;
         Node dragNode; Param dragParam; int dragFromPort;
+        string hint; PointF hintAt; DateTime hintUntil;   // why the last wire was refused, shown where it was dropped
         Point dragStart; PointF mouse, dragOrigin; float dragNorm;
         readonly Dictionary<Node, float> meters = new Dictionary<Node, float>();
         readonly Timer timer = new Timer { Interval = 33 };
@@ -198,6 +199,12 @@ namespace AppToMic
             }
             g.ResetTransform();
 
+            if (hint != null && DateTime.UtcNow < hintUntil)
+            {
+                var hr = new RectangleF(hintAt.X * zoom + 12, hintAt.Y * zoom + 12, g.MeasureString(hint, bold).Width + 16, 24);
+                g.FillRectangle(SystemBrushes.Window, hr);
+                Txt(g, hint, bold, new RectangleF(hr.X + 6, hr.Y, hr.Width, hr.Height), Color.OrangeRed, Near);
+            }
             if (Math.Abs(zoom - 1) > 0.01f)
                 Txt(g, Math.Round(zoom * 100) + "%", small, new RectangleF(Width - 70, Height - 22, 62, 18), SystemColors.GrayText, Far);
         }
@@ -501,6 +508,10 @@ namespace AppToMic
                     port = target == null ? 0 : PickPort(dragNode, dragFromPort, target);
                 }
                 if (target != null && Graph.Connect(dragNode, target, port, dragFromPort)) Fire();
+                else if (target != null && Graph.WouldLoop(dragNode, target, port, dragFromPort))
+                {
+                    hint = "Not connected: this would feed the node its own output."; hintAt = p; hintUntil = DateTime.UtcNow.AddSeconds(5);
+                }
                 else if (target == null)
                 {   // dropped on empty canvas: offer the nodes that can take this wire, and connect the one picked
                     var from = dragNode; int fp = dragFromPort;

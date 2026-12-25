@@ -32,6 +32,7 @@ namespace AppToMic
         enum DragKind { None, Node, Link, Param, Pan, Box }
         DragKind drag;
         Node dragNode; Param dragParam; int dragFromPort;
+        string hint; Point hintAt; DateTime hintUntil;   // why the last wire was refused, shown where it was dropped
         Point dragStart, mouse, dragOrigin, lastScreen; float dragNorm;
         readonly Dictionary<Node, float> meters = new Dictionary<Node, float>();
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
@@ -235,6 +236,12 @@ namespace AppToMic
                 }
             }
 
+            if (hint != null && DateTime.UtcNow < hintUntil)
+            {
+                var hr = new Rect(hintAt.X * zoom + 12, hintAt.Y * zoom + 12, Text.Get(hint, Normal, true, Colors.OrangeRed, 1000, Near, false).WidthIncludingTrailingWhitespace + 16, 24);
+                g.FillRectangle(SystemColors.Window.ToBrush(), hr);
+                Txt(g, hint, Normal, true, new Rect(hr.X + 8, hr.Y, hr.Width, hr.Height), Colors.OrangeRed, Near);
+            }
             if (Math.Abs(zoom - 1) > 0.01)
                 Txt(g, Math.Round(zoom * 100) + "%", Small, false, new Rect(Bounds.Width - 70, Bounds.Height - 22, 62, 18), SystemColors.GrayText, Far);
         }
@@ -543,6 +550,10 @@ namespace AppToMic
                     port = target == null ? 0 : PickPort(dragNode, dragFromPort, target);
                 }
                 if (target != null && Graph.Connect(dragNode, target, port, dragFromPort)) Fire();
+                else if (target != null && Graph.WouldLoop(dragNode, target, port, dragFromPort))
+                {
+                    hint = "Not connected: this would feed the node its own output."; hintAt = p; hintUntil = DateTime.UtcNow.AddSeconds(5);
+                }
                 else if (target == null)
                 {   // dropped on empty canvas: offer the nodes that can take this wire, and connect the one picked
                     var from = dragNode; int fp = dragFromPort;
