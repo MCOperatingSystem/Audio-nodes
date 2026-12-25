@@ -27,6 +27,7 @@ namespace AppToMic
         enum DragKind { None, Node, Link, Param, Pan, Box }
         DragKind drag;
         Node dragNode; Param dragParam; int dragFromPort;
+        bool dragMoved;   // a setting pressed but not moved is a click: type its number
         Point dragStart; PointF mouse, dragOrigin; float dragNorm;
         readonly Dictionary<Node, float> meters = new Dictionary<Node, float>();
         readonly Timer timer = new Timer { Interval = 33 };
@@ -38,7 +39,16 @@ namespace AppToMic
             BackColor = SystemColors.AppWorkspace;
             small = new Font("Segoe UI", 8.5f);
             bold = new Font("Segoe UI", 9f, FontStyle.Bold);
-            timer.Tick += delegate { Invalidate(); };
+            timer.Tick += delegate
+            {
+                if (typeParam != null)
+                {
+                    if (Graph == null || !Snapshot().Contains(typeNode)) EndTyping(false);   // its node was removed
+                    else PlaceTyping();
+                }
+                Invalidate();
+            };
+            InitTyping();
             timer.Start();
         }
 
@@ -459,7 +469,7 @@ namespace AppToMic
             {
                 if (!ParamRect(n, i).Contains(p)) continue;
                 var prm = n.Params[i];
-                if (prm.Kind == ParamKind.Float) { drag = DragKind.Param; dragParam = prm; dragStart = e.Location; dragNorm = prm.Norm; Cursor = Cursors.SizeWE; }
+                if (prm.Kind == ParamKind.Float) { drag = DragKind.Param; dragNode = n; dragParam = prm; dragStart = e.Location; dragNorm = prm.Norm; dragMoved = false; Cursor = Cursors.SizeWE; }
                 else if (prm.Kind == ParamKind.Toggle) { prm.On = !prm.On; if (prm.OnChanged != null) prm.OnChanged(); Fire(); }
                 else if (prm.Kind == ParamKind.Button) { if (prm.OnChanged != null) prm.OnChanged(); }
                 else if (prm.Kind == ParamKind.Text) EditText(n, prm);
@@ -480,6 +490,11 @@ namespace AppToMic
                 case DragKind.Node: foreach (var kv in dragOrigins) { kv.Key.X = kv.Value.X + dx; kv.Key.Y = kv.Value.Y + dy; } break;
                 case DragKind.Pan: pan = new PointF(dragOrigin.X + dx, dragOrigin.Y + dy); break;
                 case DragKind.Param:
+                    if (!dragMoved)
+                    {   // a hand is never perfectly still during a click
+                        if (Math.Abs(e.X - dragStart.X) < 4) break;
+                        dragMoved = true; dragStart = e.Location;
+                    }
                     float range = (ModifierKeys & Keys.Shift) != 0 ? 1500f : 200f;
                     dragParam.Norm = dragNorm + (e.X - dragStart.X) / range;
                     if (dragParam.OnChanged != null) dragParam.OnChanged();
@@ -515,10 +530,12 @@ namespace AppToMic
                 var box = BoxRect(boxStart, p);
                 foreach (var n in Snapshot()) if (box.IntersectsWith(RectOf(n))) selection.Add(n);
             }
-            if (drag == DragKind.Node || drag == DragKind.Param) Fire();
+            var clicked = drag == DragKind.Param && !dragMoved ? dragParam : null; var clickedOn = dragNode;
+            if (drag == DragKind.Node || (drag == DragKind.Param && dragMoved)) Fire();
             drag = DragKind.None; dragNode = null; dragParam = null;
             Cursor = Cursors.Default;
             Invalidate();
+            if (clicked != null) StartTyping(clickedOn, clicked);
         }
 
         // wire dropped on a node's body: use the first free input that fits, else the first that fits
@@ -538,11 +555,12 @@ namespace AppToMic
             if (n == null) return;
             for (int i = 0; i < n.Params.Count; i++)
                 if (ParamRect(n, i).Contains(p) && n.Params[i].Kind == ParamKind.Float)
-                { n.Params[i].Value = n.Params[i].Default; Fire(); }
+                SetNumber(n.Params[i], n.Params[i].Default);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
+            EndTyping(true);
             var p = L(e.Location);
             var n = NodeAt(p);
             bool ctrl = (ModifierKeys & Keys.Control) != 0;
@@ -586,6 +604,87 @@ namespace AppToMic
                 var c = new PointF(Width / 2f / zoom - pan.X, Height / 2f / zoom - pan.Y);
                 zoom = 1; pan = new PointF(Width / 2f - c.X, Height / 2f - c.Y); Invalidate();
             }
+        }
+
+        // ---------------------------------------------------------------- typing a number
+        // Click a number (without dragging) to type it. Enter or clicking elsewhere applies it, Esc cancels.
+        // A quick second click (double-click) puts the default back, and the box stays open to type over it.
+        readonly TextBox typeBox = new TextBox { Visible = false, AutoSize = false, TextAlign = HorizontalAlignment.Right, BorderStyle = BorderStyle.FixedSingle };
+        Node typeNode; Param typeParam; string typeStart;
+        DateTime typeSince;
+
+        void InitTyping()
+        {
+            typeBox.BackColor = SystemColors.Window; typeBox.ForeColor = SystemColors.ControlText;
+            Controls.Add(typeBox);
+            typeBox.LostFocus += delegate { EndTyping(true); };
+            typeBox.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode != Keys.Enter && e.KeyCode != Keys.Escape) return;
+                e.SuppressKeyPress = true;
+                EndTyping(e.KeyCode == Keys.Enter);
+                Focus();
+            };
+            typeBox.MouseDown += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left && typeParam != null && (DateTime.UtcNow - typeSince).TotalMilliseconds <= SystemInformation.DoubleClickTime) ResetWhileTyping();
+            };
+        }
+
+        void StartTyping(Node n, Param p)
+        {
+            EndTyping(true);
+            typeNode = n; typeParam = p; typeSince = DateTime.UtcNow;
+            typeBox.Text = typeStart = p.Typed();
+            PlaceTyping();
+            typeBox.Visible = true;
+            typeBox.Focus(); typeBox.SelectAll();
+        }
+
+        // the box covers the value (the name stays readable), at the canvas' zoom (but never too small to read)
+        void PlaceTyping()
+        {
+            int i = typeParam == null ? -1 : typeNode.Params.IndexOf(typeParam);
+            if (i < 0) return;
+            var r = ParamRect(typeNode, i);
+            float size = Math.Max(7f, small.Size * zoom);
+            if (typeFont == null || typeFont.Size != size)
+            {
+                var old = typeFont;
+                typeBox.Font = typeFont = new Font(small.FontFamily, size);
+                if (old != null) old.Dispose();
+            }
+            int h = (int)Math.Max(typeBox.PreferredHeight, r.Height * zoom);
+            int w = (int)Math.Max(80, r.Width * 0.45f * zoom);
+            typeBox.SetBounds((int)(r.Right * zoom) - w, (int)((r.Y + r.Height / 2) * zoom - h / 2f), w, h);
+        }
+        Font typeFont;
+
+        public void CommitTyping() { EndTyping(true); }
+
+        void EndTyping(bool apply)
+        {
+            if (typeParam == null) return;
+            var p = typeParam; string text = typeBox.Text ?? "";
+            typeNode = null; typeParam = null;   // first: hiding the box takes its focus away, which ends up here again
+            typeBox.Visible = false;
+            float value;
+            if (!apply || text.Trim() == typeStart || !p.TryType(text, out value)) return;
+            SetNumber(p, value);
+        }
+
+        void SetNumber(Param p, float value)
+        {
+            p.Value = value;
+            if (p.OnChanged != null) p.OnChanged();
+            Fire();
+        }
+
+        void ResetWhileTyping()
+        {
+            SetNumber(typeParam, typeParam.Default);
+            typeBox.Text = typeStart = typeParam.Typed();
+            typeBox.SelectAll();
         }
 
         // ---------------------------------------------------------------- menus
@@ -858,7 +957,7 @@ namespace AppToMic
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) timer.Dispose();
+            if (disposing) { timer.Dispose(); if (typeFont != null) typeFont.Dispose(); }
             base.Dispose(disposing);
         }
     }

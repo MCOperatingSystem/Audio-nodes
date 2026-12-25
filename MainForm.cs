@@ -75,7 +75,7 @@ namespace AppToMic
             {
                 Dock = DockStyle.Bottom, AutoSize = false, Height = 26, Padding = new Padding(8, 0, 8, 0),
                 TextAlign = ContentAlignment.MiddleLeft, ForeColor = SystemColors.GrayText,
-                Text = "Right-click: add node.   Drag right dot → node: connect.   Drag a value sideways to change it (Shift = fine, double-click = reset).   Del: remove node."
+                Text = "Right-click: add node.   Drag right dot → node: connect.   Click a number to type it, or drag it sideways (Shift = fine, double-click = reset).   Del: remove node."
             };
 
             editor.Dock = DockStyle.Fill;
@@ -119,7 +119,7 @@ namespace AppToMic
             history.Record(graph.ToText());
             UpdateButtons();
             autoTick.Start();
-            FormClosing += delegate { Save(); engine.Stop(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
+            FormClosing += delegate { editor.CommitTyping(); Save(); engine.Stop(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
             AppDomain.CurrentDomain.ProcessExit += delegate { AppMute.ReleaseAll(); };
             AppDomain.CurrentDomain.UnhandledException += delegate { AppMute.ReleaseAll(); };
         }
@@ -430,6 +430,7 @@ namespace AppToMic
             if (name == Profiles.Current) return;
             Graph g;
             try { g = Graph.Load(Profiles.PathOf(name)); } catch (Exception e) { SetStatus("Couldn't open the profile: " + e.Message, Theme.Bad); return; }
+            editor.CommitTyping();
             Save();                       // the profile being left keeps its latest state
             Profiles.Current = name;
             history.Clear();
