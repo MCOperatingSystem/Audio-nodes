@@ -187,7 +187,7 @@ namespace AppToMic
         {
             if (!Engine.Running) return;
             var w = worker;
-            if (w != null && w.Error != null) Error = w.Error;
+            if (w != null) Error = w.Error;   // it reconnects by itself: null again once there is sound
             bool alive = false;
             if (pid > 0) try { alive = !System.Diagnostics.Process.GetProcessById(pid).HasExited; } catch { }
             if (!alive && app.Key != "") Restart();   // app closed or restarted: follow it
@@ -231,8 +231,9 @@ namespace AppToMic
             try
             {
                 string id = dev.Key == "" ? Audio.RealDefaultSource() : dev.Key;
-                if (id == "") { Error = "No microphone found"; return; }
-                var w = new CaptureWorker(0, id); w.Start(); worker = w; Error = null;
+                if (id == "") { Error = "No microphone found"; if (OperatingSystem.IsMacOS()) return; }   // Linux: used as soon as there is one
+                else Error = null;
+                var w = new CaptureWorker(0, id) { FollowDefault = dev.Key == "" }; w.Start(); worker = w;
             }
             catch (Exception e) { Error = "Can't open microphone: " + e.Message; }
         }
@@ -240,7 +241,7 @@ namespace AppToMic
         public override void Watch()
         {
             var w = worker;
-            if (w != null && w.Error != null) Error = w.Error;
+            if (w != null) Error = w.Error;   // it reconnects by itself: null again once there is sound
         }
 
         public override void Process(float[] input, float[] output)
@@ -317,7 +318,7 @@ namespace AppToMic
         public override void Watch()
         {
             var w = worker;
-            if (w != null && w.Error != null) Error = w.Error;
+            if (w != null) Error = w.Error;   // it reconnects by itself: null again once there is sound
         }
 
         public override bool BypassWhenOff { get { return false; } }

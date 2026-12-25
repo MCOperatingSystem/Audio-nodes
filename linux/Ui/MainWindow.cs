@@ -123,14 +123,16 @@ namespace AppToMic
 
             ShowPage(false);
             StartEngine();   // always running while the window is open
+            Audio.ServerCameBack += () => SetStatus("The computer's sound system restarted at " + DateTime.Now.ToString("t") + ". Reconnected.", Skin.Text);
+            Audio.KeepCables();   // makes the virtual microphones again whenever the audio server restarts
             Installer.EnsureFor(Snapshot());   // anything the layout's nodes need that isn't on this computer yet
             if (!File.Exists(Profiles.PathOf(Profiles.Current))) try { graph.Save(Profiles.PathOf(Profiles.Current)); } catch { }
             history.Record(graph.ToText());
             UpdateButtons();
             autoTick.Tick += delegate { AutoSwitch(); };
             autoTick.Start();
-            Closing += delegate { Save(); engine.Stop(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
-            AppDomain.CurrentDomain.ProcessExit += delegate { AppMute.ReleaseAll(); };
+            Closing += delegate { Save(); engine.Stop(); Audio.StopKeepingCables(); AppMute.ReleaseAll(); SpeechEngine.Shutdown(); SpeechSetupWindow.StopInstall(); };
+            AppDomain.CurrentDomain.ProcessExit += delegate { Audio.StopKeepingCables(); AppMute.ReleaseAll(); };
             AppDomain.CurrentDomain.UnhandledException += delegate { AppMute.ReleaseAll(); };
         }
 

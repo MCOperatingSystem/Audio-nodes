@@ -58,6 +58,7 @@ namespace AppToMic
             if (cable.Key != "" && !cables.Any(c => c.Key == cable.Key))
             {
                 var first = cables.FirstOrDefault();
+                if (first == null && cable.Key.StartsWith(Audio.CableSink, StringComparison.Ordinal)) return;   // no answer from the audio server right now: it's kept
                 cable.Key = first != null ? first.Key : ""; cable.Label = first != null ? first.Label : "(click to pick a virtual cable)";
             }
         }
@@ -132,7 +133,7 @@ namespace AppToMic
         public override void Watch()
         {
             var w = worker;
-            if (w != null && w.Error != null) Error = w.Error;
+            if (w != null) Error = w.Error;   // it reconnects by itself: null again once it plays
             if (Enabled && worker != null) Apply();   // the app may have (re)started or opened a new stream: switch that too
             // a cable renamed in "Virtual cables" shows its new name here too
             string name = RenderId.Length > 0 ? Audio.LabelOf(RenderId) : null;
