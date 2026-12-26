@@ -155,12 +155,14 @@ name have to be picked again.
 
 ## macOS
 
-Works on Apple Silicon (M1 and newer) and Intel Macs, macOS 14 (Sonoma) or newer; capturing an app's sound needs macOS 14.4 or
-newer. Download the zip for your Mac from the [releases page](https://github.com/MCOperatingSystem/Audio-nodes/releases):
-`macos-arm64` for Apple Silicon, `macos-x64` for Intel (Apple menu → About This Mac shows which: "Chip Apple M…" or
+**Not tested:** nobody has tried the Mac version on a real Mac, so parts of it may not work.
+
+Made for Apple Silicon (M1 and newer) and Intel Macs, macOS 14 (Sonoma) or newer; capturing an app's sound needs macOS 14.4 or
+newer. Download the .dmg for your Mac from the [releases page](https://github.com/MCOperatingSystem/Audio-nodes/releases):
+`mac-apple-silicon-untested` or `mac-intel-untested` (Apple menu → About This Mac shows which: "Chip Apple M…" or
 "Processor Intel …").
 
-**Install:** unzip it and move **Audio Nodes** into Applications. The app is signed without a paid Apple certificate,
+**Install:** open it and drag **Audio Nodes** into Applications. The app is signed without a paid Apple certificate,
 so the first time macOS refuses to open it: then go to **System Settings → Privacy & Security**, scroll down and
 click **Open Anyway** (on macOS 14, right-click the app → Open also works). After that it opens normally.
 
