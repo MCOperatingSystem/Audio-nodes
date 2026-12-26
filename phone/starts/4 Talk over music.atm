@@ -1,0 +1,15 @@
+node	1	note	0	-190	#title=Talk over music	Note=The music gets quieter while you talk. Tap Audio file and choose the music. Use headphones.
+node	2	mic	150	0
+node	3	denoise	150	150
+node	4	file	-150	0
+node	5	duck	-150	320
+node	6	mix	0	480
+node	7	out	-130	640
+node	8	save	130	640
+link	2	3	0	0
+link	3	6	0	0
+link	6	7	0	0
+link	4	5	0	0
+link	3	5	2	0
+link	5	6	0	0
+link	6	8	0	0

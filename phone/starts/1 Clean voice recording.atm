@@ -1,0 +1,10 @@
+node	1	note	0	-190	#title=Clean voice recording	Note=Records your voice without the noise around you. Press play, talk, press stop: it is under Recordings.
+node	2	mic	0	0
+node	3	denoise	0	150
+node	4	comp	0	300
+node	5	limit	0	450
+node	6	save	0	600
+link	2	3	0	0
+link	3	4	0	0
+link	4	5	0	0
+link	5	6	0	0

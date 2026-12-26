@@ -1,0 +1,11 @@
+{
+  "id": "org.mcos.audionodes",
+  "name": "Audio Nodes",
+  "apk": "audio-nodes",
+  "libs": "engine/out",
+  "data": {"starts": "starts"},
+  "programs": ["ffmpeg"],
+  "service": ["mediaPlayback", "microphone", "camera"],
+  "permissions": ["RECORD_AUDIO", "CAMERA", "MODIFY_AUDIO_SETTINGS"],
+  "share": ["audio/*", "video/*"]
+}

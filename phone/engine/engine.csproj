@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The computer version's engine (linux/Core) as a library for the phone app: build.sh makes it for both kinds of
+       phone. Everything that talks to the phone itself is in this folder. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>audionodes</AssemblyName>
+    <RootNamespace>AppToMic</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CS0649;CS0169;CS0414;CS0420;SYSLIB0014;IL2026;IL3050</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="../../linux/Core/*.cs" Exclude="../../linux/Core/AppMute.cs;../../linux/Core/AppOutput.cs;../../linux/Core/Camera.cs;../../linux/Core/Screen.cs" />
+    <Compile Include="../../linux/Platform/Common.cs;../../linux/Platform/Img.cs" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.1" Condition="$(RuntimeIdentifier.StartsWith('linux-x64'))" />
+  </ItemGroup>
+
+  <!-- Android's linker: phones with 16 KB memory pages need it aligned -->
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('linux-bionic'))">
+    <LinkerArg Include="-Wl,-z,max-page-size=16384" />
+    <LinkerArg Include="-Wl,-soname,libaudionodes.so" />
+  </ItemGroup>
+
+</Project>

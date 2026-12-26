@@ -831,7 +831,7 @@ namespace AppToMic
     // ================================================================== preview
     class PreviewNode : Node
     {
-        volatile VideoFrame last;
+        internal volatile VideoFrame last;   // (the phone version shows it on the node)
         volatile PreviewWindow win;
         int count; readonly Stopwatch clock = Stopwatch.StartNew(); double fps;
 
