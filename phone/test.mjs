@@ -20,7 +20,7 @@ export default async function (page, t) {
   await t.see('Clean voice recording')
   await t.shot('layouts')
   await t.tap('Clean voice recording')
-  await t.see('is open')
+  await page.locator('.node', { hasText: 'Compressor' }).waitFor()   // (the note "is open" can be gone before a slow phone gets to look)
   await t.shot('clean-voice')
   await page.getByLabel('Start', { exact: true }).click()
   await until(async () => { const l = await live('Save'); return /Recording 00:00:0[2-9]/.test(l[2]) }, 'a recording')
