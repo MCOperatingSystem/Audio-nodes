@@ -7,6 +7,23 @@ namespace AppToMic
 {
     static class Program
     {
+        // says once, before the first window, that nobody tests the Mac version
+        static void UntestedNote()
+        {
+            string seen = System.IO.Path.Combine(AppPaths.Config, "untested-note");
+            if (System.IO.File.Exists(seen)) return;
+            try
+            {
+                var start = new System.Diagnostics.ProcessStartInfo("osascript");
+                start.ArgumentList.Add("-e");
+                start.ArgumentList.Add("display dialog \"The Mac version of Audio Nodes is not tested.\\n\\nNobody has tried it on a real Mac, so parts of it may not work.\" with title \"Audio Nodes\" buttons {\"OK\"} default button 1 with icon caution");
+                using (var p = System.Diagnostics.Process.Start(start)) p.WaitForExit();
+                System.IO.Directory.CreateDirectory(AppPaths.Config);
+                System.IO.File.WriteAllText(seen, "");
+            }
+            catch { }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -31,6 +48,7 @@ namespace AppToMic
             if (s >= 0 && s + 1 < args.Length) App.ScreenshotPath = args[s + 1];
             int pg = Array.IndexOf(args, "--page");
             if (pg >= 0 && pg + 1 < args.Length) App.ScreenshotPage = args[pg + 1];
+            if (args.Length == 0 && OperatingSystem.IsMacOS()) UntestedNote();
             return Avalonia.ClassicDesktopStyleApplicationLifetimeExtensions.StartWithClassicDesktopLifetime(App.Build(), args);
         }
     }

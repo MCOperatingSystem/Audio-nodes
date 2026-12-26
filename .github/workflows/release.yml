@@ -106,13 +106,19 @@ jobs:
 
           | System | Download | Install |
           | --- | --- | --- |
-          | **Windows 11** (also Windows 10, 8, 7, 32-bit and Windows on ARM) | [\`AudioNodes-$V-windows.zip\`]($DL/AudioNodes-$V-windows.zip) | unpack, run \`AudioNodes.exe\` (App audio needs Windows 10 2004 or newer) |
+          | **Windows 10 and 11**, also PCs with an ARM processor | [\`audionodes-$V-windows-setup.exe\`]($DL/audionodes-$V-windows-setup.exe) | open it (App audio needs Windows 10 2004 or newer) |
+          | Windows 7 and 8, or without installing | [\`AudioNodes-$V-windows.zip\`]($DL/AudioNodes-$V-windows.zip) | unpack, run \`AudioNodes.exe\` |
           | **Debian 13, Ubuntu 24.04** or newer, Linux Mint | [\`audionodes_${V}_amd64.deb\`]($DL/audionodes_${V}_amd64.deb) | \`sudo apt install ./audionodes_${V}_amd64.deb\` |
           | **Fedora** | [\`audionodes-$V-1.x86_64.rpm\`]($DL/audionodes-$V-1.x86_64.rpm) | \`sudo dnf install ./audionodes-$V-1.x86_64.rpm\` |
           | **Arch**, CachyOS | [\`audionodes-$V-1-x86_64.pkg.tar.zst\`]($DL/audionodes-$V-1-x86_64.pkg.tar.zst) | \`sudo pacman -U audionodes-$V-1-x86_64.pkg.tar.zst\` |
           | **Android 10** or newer | [\`audio-nodes-$V.apk\`]($DL/audio-nodes-$V.apk) | open it on the phone, or get it through MCOS Updater |
-          | macOS 14 or newer, Apple Silicon (M1 …) | [\`AudioNodes-$V-macos-arm64.zip\`]($DL/AudioNodes-$V-macos-arm64.zip) | unzip, move \`Audio Nodes\` to Applications; the first time: System Settings → Privacy & Security → Open Anyway |
-          | macOS 14 or newer, Intel | [\`AudioNodes-$V-macos-x64.zip\`]($DL/AudioNodes-$V-macos-x64.zip) | the same |
+          | macOS 14 or newer, Apple Silicon (M1 …), **not tested** | [\`audionodes-$V-mac-apple-silicon-untested.dmg\`]($DL/audionodes-$V-mac-apple-silicon-untested.dmg) | open it, drag \`Audio Nodes\` to Applications; the first time: System Settings → Privacy & Security → Open Anyway |
+          | macOS 14 or newer, Intel, **not tested** | [\`audionodes-$V-mac-intel-untested.dmg\`]($DL/audionodes-$V-mac-intel-untested.dmg) | the same |
+
+          **Mac:** nobody has tried the Mac version on a real Mac, so parts of it may not work.
+
+          | More systems | Download | Install |
+          | --- | --- | --- |
           | Other Linux | [\`AudioNodes-$V-linux-x64.tar.gz\`]($DL/AudioNodes-$V-linux-x64.tar.gz) | unpack, run \`AudioNodes/AudioNodes\` |
           | Raspberry Pi and other ARM computers, 64-bit system (\`uname -m\`: aarch64) | the \`arm64\` / \`aarch64\` files below | as above, for your distribution |
           | Raspberry Pi, 32-bit system (\`uname -m\`: armv7l) | the \`armhf\` / \`armv7\` / \`linux-arm\` files below | as above |
@@ -187,7 +193,6 @@ jobs:
 
   windows:
     needs: linux
-    if: needs.linux.outputs.publish == 'true'
     runs-on: windows-latest
     env:
       TAG: ${{ needs.linux.outputs.tag }}
@@ -198,29 +203,68 @@ jobs:
         shell: cmd
         run: build.cmd
 
-      - name: Zip it and add it to the release
+      - name: Make the zip and the installer
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           if (-not (Test-Path AudioNodes.exe)) { throw "AudioNodes.exe was not built" }
           $v = $env:TAG -replace '^v', ''
-          New-Item -ItemType Directory zip\AudioNodes\engine | Out-Null
+          New-Item -ItemType Directory zip\AudioNodes\engine, zip\AudioNodes\modules, out | Out-Null
           Copy-Item AudioNodes.exe, README.md, LICENSE zip\AudioNodes\
           Copy-Item engine\server.py, engine\languages.tsv, engine\setup.ps1 zip\AudioNodes\engine\
-          New-Item -ItemType Directory zip\AudioNodes\modules | Out-Null
           Copy-Item modules\*.atm zip\AudioNodes\modules\
-          Compress-Archive -Path zip\AudioNodes -DestinationPath "AudioNodes-$v-windows.zip"
-          gh release upload $env:TAG "AudioNodes-$v-windows.zip" --clobber
+          Compress-Archive -Path zip\AudioNodes -DestinationPath "out\AudioNodes-$v-windows.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$v" packaging\windows\app.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-nodes-windows
+          path: out/*
 
+  # the installer on a normal PC and on one with an ARM processor: it installs, opens and removes itself
+  windows-test:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-nodes-windows
+          path: out
+      - name: Install it, open it, remove it
+        shell: pwsh
+        run: packaging/windows/try.ps1
+
+  windows-release:
+    needs: [linux, windows, windows-test]
+    if: needs.linux.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-nodes-windows
+          path: out
+      - name: Add them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.linux.outputs.tag }}
+        run: gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Nobody tests the Mac version on a real Mac; its file name, first start and release say so.
   macos:
     needs: linux
-    if: needs.linux.outputs.publish == 'true'
     env:
       TAG: ${{ needs.linux.outputs.tag }}
     # both downloads (Apple Silicon and Intel) are built and signed here; GitHub's Apple Silicon machines are often
     # unavailable for a long time, its Intel ones aren't
     runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -231,10 +275,24 @@ jobs:
       - name: Build the Apple Silicon and Intel apps (ad-hoc signed)
         run: bash linux/package-mac.sh "${TAG#v}"
 
+      - name: The Intel one opens
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" linux/dist/audionodes-*-mac-intel-untested.dmg
+          app="$RUNNER_TEMP/Audio Nodes.app"
+          ditto "$RUNNER_TEMP/dmg/Audio Nodes.app" "$app"
+          codesign --verify --verbose=2 "$app"
+          "$app/Contents/MacOS/AudioNodes" --screenshot "$PWD/shot.png" & pid=$!
+          for i in $(seq 60); do [ -s shot.png ] && break; sleep 2; done
+          kill $pid 2>/dev/null || true
+          test -s shot.png
+          sips -Z 1000 -s format jpeg shot.png --out shot.jpg >/dev/null
+          echo "PICTURE window $(base64 -i shot.jpg | tr -d '\n')"
+
       - name: Add them to the release
+        if: needs.linux.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" linux/dist/AudioNodes-*-macos-*.zip --clobber
+        run: gh release upload "$TAG" linux/dist/audionodes-*-mac-*-untested.dmg --clobber
 
   # the MCOS Store's "Build from source" (mcos-build.json): installs the listed deps on each system and runs the
   # build as a normal user, like the store does on a player's computer

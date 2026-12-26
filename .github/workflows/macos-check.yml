@@ -37,7 +37,10 @@ jobs:
 
       - name: The app is the right kind for this Mac, and signed
         run: |
-          cd linux/dist && ditto -x -k "AudioNodes-0.0.1-macos-${{ matrix.arch }}.zip" app
+          cd linux/dist
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" audionodes-0.0.1-mac-${{ matrix.arch == 'arm64' && 'apple-silicon' || 'intel' }}-untested.dmg
+          mkdir app && ditto "$RUNNER_TEMP/dmg/Audio Nodes.app" "app/Audio Nodes.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
           file "app/Audio Nodes.app/Contents/MacOS/AudioNodes"
           codesign --verify --verbose=2 "app/Audio Nodes.app"
 
@@ -60,4 +63,4 @@ jobs:
           name: macos-${{ matrix.arch }}
           path: |
             shot-*.png
-            linux/dist/*.zip
+            linux/dist/*.dmg

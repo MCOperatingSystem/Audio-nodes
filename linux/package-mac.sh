@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the macOS app into ./dist, one download per kind of Mac:
-#   AudioNodes-<version>-macos-arm64.zip   Apple Silicon (M1, M2, M3, M4 …)
-#   AudioNodes-<version>-macos-x64.zip     Intel Macs
+#   audionodes-<version>-mac-apple-silicon-untested.dmg   Apple Silicon (M1, M2, M3, M4 …)
+#   audionodes-<version>-mac-intel-untested.dmg           Intel Macs
+# (on another system than a Mac: a .zip each, to look inside; it doesn't open on a Mac)
 # Each holds "Audio Nodes.app" with its own .NET, so nothing has to be installed to run it (BlackHole is needed for
 # the virtual microphone, ffmpeg for screen/camera/video; see README.md).
 #
@@ -49,7 +50,8 @@ EOF
     cp ../LICENSE README.md "$APP/Contents/Resources/" 2>/dev/null || true
     cp ../icon/AudioNodes.icns "$APP/Contents/Resources/AudioNodes.icns"
 
-    OUT="dist/AudioNodes-${VERSION}-macos-${ARCH}.zip"
+    CHIP=intel; [ "$ARCH" = arm64 ] && CHIP=apple-silicon
+    OUT="dist/audionodes-${VERSION}-mac-${CHIP}-untested.dmg"
     rm -f "$OUT"
     if command -v codesign >/dev/null 2>&1; then
         # ad-hoc: every file in Contents/MacOS signed on its own (the .NET files that aren't code too, or the app's
@@ -61,11 +63,19 @@ EOF
         find "$APP/Contents/MacOS" -type f ! -path "$APP/Contents/MacOS/AudioNodes" -print0 | while IFS= read -r -d '' f; do codesign --remove-signature "$f" 2>/dev/null || true; codesign --force --timestamp=none -s - "$f"; done
         codesign --force --timestamp=none -s - "$APP"
         codesign --verify --verbose=1 "$APP"
-        (cd "$WORK/$ARCH" && ditto -c -k --keepParent "$NAME.app" "$OLDPWD/$OUT")
+        ln -s /Applications "$WORK/$ARCH/Applications"
+        printf '%s\n' "The Mac version of Audio Nodes is not tested." "" "Nobody has tried it on a real Mac, so parts of it may not work." "" "Drag Audio Nodes into Applications. The first time you open it, allow it in System Settings > Privacy & Security > Open Anyway." > "$WORK/$ARCH/Not tested on Mac.txt"
+        # (the disk image tool is sometimes busy for a moment on GitHub's Macs)
+        for try in 1 2 3 4 5; do
+            hdiutil create -quiet -ov -volname "$NAME" -fs HFS+ -format UDZO -srcfolder "$WORK/$ARCH" "$OUT" && break
+            [ "$try" = 5 ] && exit 1
+            sleep 10
+        done
     else
         echo "No codesign here (not a Mac): the app isn't signed and won't open on Apple Silicon as it is."
+        OUT="${OUT%.dmg}.zip"
         (cd "$WORK/$ARCH" && zip -qry "$OLDPWD/$OUT" "$NAME.app")
     fi
     echo "Built: $OUT"
 done
-ls -l dist/*macos*
+ls -l dist/*-mac-*
