@@ -38,6 +38,8 @@ export default async function (page, t) {
   await until(async () => (await live('Compressor'))[5][0] === -30, 'the typed value')
   await t.shot('settings')
   await t.back()
+  await t.sleep(500)
+  if (await page.locator('.sheet').count()) await t.back()      // (the first one only put the keyboard away)
 
   // the recording
   await t.tap('Recordings')
