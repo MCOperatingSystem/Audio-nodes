@@ -1,4 +1,4 @@
-# Builds Audio Nodes for Windows, Arch, Debian, Fedora and macOS. Every merge to main publishes a new release by
+# Builds Audio Nodes for Windows, Arch, Debian, Fedora, macOS and Android. Every merge to main publishes a new release by
 # itself: the newest release's version with its last number raised (v1.3.1 -> v1.3.2), and always above 1.3.0, the
 # last version from the app's old repository: computers that have that one only update to a higher number. For a bigger version, make
 # that release on GitHub's Releases page (like v2.0.0), or run this from the Actions tab with a version: the packages
@@ -110,6 +110,7 @@ jobs:
           | **Debian 13, Ubuntu 24.04** or newer, Linux Mint | [\`audionodes_${V}_amd64.deb\`]($DL/audionodes_${V}_amd64.deb) | \`sudo apt install ./audionodes_${V}_amd64.deb\` |
           | **Fedora** | [\`audionodes-$V-1.x86_64.rpm\`]($DL/audionodes-$V-1.x86_64.rpm) | \`sudo dnf install ./audionodes-$V-1.x86_64.rpm\` |
           | **Arch**, CachyOS | [\`audionodes-$V-1-x86_64.pkg.tar.zst\`]($DL/audionodes-$V-1-x86_64.pkg.tar.zst) | \`sudo pacman -U audionodes-$V-1-x86_64.pkg.tar.zst\` |
+          | **Android 10** or newer | [\`audio-nodes-$V.apk\`]($DL/audio-nodes-$V.apk) | open it on the phone, or get it through MCOS Updater |
           | macOS 14 or newer, Apple Silicon (M1 …) | [\`AudioNodes-$V-macos-arm64.zip\`]($DL/AudioNodes-$V-macos-arm64.zip) | unzip, move \`Audio Nodes\` to Applications; the first time: System Settings → Privacy & Security → Open Anyway |
           | macOS 14 or newer, Intel | [\`AudioNodes-$V-macos-x64.zip\`]($DL/AudioNodes-$V-macos-x64.zip) | the same |
           | Other Linux | [\`AudioNodes-$V-linux-x64.tar.gz\`]($DL/AudioNodes-$V-linux-x64.tar.gz) | unpack, run \`AudioNodes/AudioNodes\` |
@@ -117,6 +118,70 @@ jobs:
           | Raspberry Pi, 32-bit system (\`uname -m\`: armv7l) | the \`armhf\` / \`armv7\` / \`linux-arm\` files below | as above |
 
           More: [Windows](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md), [Linux and macOS](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/linux/README.md)"
+
+  # The phone app (phone/): the same nodes, as a library for phones, with screens made for fingers. Made with the kit
+  # all MCOS phone apps share, and tried on emulated phones before it joins the release.
+  android:
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build the engine for phones
+        run: phone/engine/build.sh
+      - id: v
+        env:
+          TAG: ${{ needs.linux.outputs.tag }}
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: Kinggregv2/MCOS-store/phone-kit@claude/project-thread-kqotvg
+        with:
+          version: ${{ steps.v.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-nodes-android
+          path: out/*.apk
+
+  android-test:
+    name: Phone app on Android ${{ matrix.api }}
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 35]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-nodes-android
+          path: out
+      - uses: Kinggregv2/MCOS-store/phone-kit/test@claude/project-thread-kqotvg
+        with:
+          api: ${{ matrix.api }}
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'pull_request'
+        with:
+          name: phone-screens-${{ matrix.api }}
+          path: screens
+          if-no-files-found: ignore
+
+  android-release:
+    needs: [linux, android, android-test]
+    if: needs.linux.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-nodes-android
+          path: out
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.linux.outputs.tag }}
+        run: gh release upload "$TAG" out/*.apk --clobber --repo "$GITHUB_REPOSITORY"
 
   windows:
     needs: linux

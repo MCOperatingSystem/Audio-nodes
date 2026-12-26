@@ -1,0 +1,12 @@
+node	1	note	0	-190	#title=Change a sound file	Note=Plays a song or recording with another pitch, sound and echo. Tap Audio file and choose one; the result is under Recordings.
+node	2	file	0	0
+node	3	pitch	0	150
+node	4	eq	0	300
+node	5	reverb	0	450
+node	6	out	-130	620
+node	7	save	130	620
+link	2	3	0	0
+link	3	4	0	0
+link	4	5	0	0
+link	5	6	0	0
+link	5	7	0	0

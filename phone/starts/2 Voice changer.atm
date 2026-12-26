@@ -1,0 +1,16 @@
+node	1	note	0	-190	#title=Voice changer	Note=Makes your voice deeper and adds a robot. Use headphones to hear yourself, or the speaker whistles. It is recorded too.
+node	2	mic	0	0	Device=callMicrophone for calls (takes out echo)
+node	3	denoise	0	150
+node	4	anon	0	300	Pitch=-4	Formant=15
+node	5	robot	0	450	Mix=60
+node	6	out	-130	620
+node	7	save	130	620
+node	8	onoff	-260	300	#title=Deeper voice	#cat=Voice
+node	9	onoff	-260	450	#title=Robot	#cat=Voice	On=0
+link	2	3	0	0
+link	3	4	0	0
+link	4	5	0	0
+link	5	6	0	0
+link	5	7	0	0
+link	8	4	3	0
+link	9	5	3	0
