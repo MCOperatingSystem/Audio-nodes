@@ -135,7 +135,7 @@ jobs:
         env:
           TAG: ${{ needs.linux.outputs.tag }}
         run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-      - uses: Kinggregv2/MCOS-store/phone-kit@main
+      - uses: Kinggregv2/MCOS-store/phone-kit@claude/project-thread-kqotvg
         with:
           version: ${{ steps.v.outputs.version }}
       - uses: actions/upload-artifact@v4
@@ -158,7 +158,7 @@ jobs:
         with:
           name: audio-nodes-android
           path: out
-      - uses: Kinggregv2/MCOS-store/phone-kit/test@main
+      - uses: Kinggregv2/MCOS-store/phone-kit/test@claude/project-thread-kqotvg
         with:
           api: ${{ matrix.api }}
       - uses: actions/upload-artifact@v4
