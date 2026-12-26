@@ -161,6 +161,8 @@ jobs:
       - uses: Kinggregv2/MCOS-store/phone-kit/test@main
         with:
           api: ${{ matrix.api }}
+          # (Android 15's emulator dies on videos with its own drawing)
+          gpu: ${{ matrix.api == 35 && 'host' || 'swiftshader_indirect' }}
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'pull_request'
         with:
