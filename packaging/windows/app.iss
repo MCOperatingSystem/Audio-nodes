@@ -26,6 +26,9 @@ UninstallDisplayIcon={app}\AudioNodes.exe
 UninstallDisplayName=Audio Nodes
 CloseApplications=force
 RestartApplications=no
+#ifdef Sign
+SignTool=mcos
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Put Audio Nodes on the desktop"; Flags: unchecked
