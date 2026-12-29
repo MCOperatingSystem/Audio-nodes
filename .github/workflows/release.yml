@@ -203,6 +203,9 @@ jobs:
         shell: cmd
         run: build.cmd
 
+      - uses: Kinggregv2/MCOS-store/windows-kit@main  # the MCOS signature
+        with:
+          key: ${{ github.event_name != 'pull_request' && secrets.MCOS_SIGNING_KEY || '' }}
       - name: Make the zip and the installer
         shell: pwsh
         run: |
@@ -212,10 +215,12 @@ jobs:
           Copy-Item AudioNodes.exe, README.md, LICENSE zip\AudioNodes\
           Copy-Item engine\server.py, engine\languages.tsv, engine\setup.ps1 zip\AudioNodes\engine\
           Copy-Item modules\*.atm zip\AudioNodes\modules\
+          if ($env:MCOS_SIGN) { & $env:MCOS_SIGN zip\AudioNodes }
           Compress-Archive -Path zip\AudioNodes -DestinationPath "out\AudioNodes-$v-windows.zip"
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc "/DAppVersion=$v" packaging\windows\app.iss
+          $sign = if ($env:MCOS_ISCC) { @("/DSign", $env:MCOS_ISCC) } else { @() }
+          & $iscc @sign "/DAppVersion=$v" packaging\windows\app.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
       - uses: actions/upload-artifact@v4
         with:
